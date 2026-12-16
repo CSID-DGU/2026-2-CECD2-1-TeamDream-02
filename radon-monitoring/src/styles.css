@@ -12,7 +12,7 @@ button{height:26px;padding:0 10px;border:1px solid var(--line-d);background:#FFF
 button:hover{background:var(--head)}
 button.pri{background:var(--blue);border-color:var(--blue);color:#FFF}
 button.pri:hover{background:var(--blue-d)}
-button:disabled{background:#E6E8EA;border-color:var(--line);color:#6D7882;cursor:default}
+button:disabled{background:#E6E8EA;border-color:var(--line);color:#535B63;cursor:default}
 input[type=text],input[type=password],input[type=number],input[type=date],input[type=time],input:not([type]),select{height:26px;padding:0 6px;border:1px solid var(--line-d);background:#FFF}
 input[type=number]{width:74px;text-align:right}
 input[type=checkbox],input[type=radio]{margin:0 2px 0 0;vertical-align:-2px;accent-color:var(--blue)}
@@ -101,7 +101,9 @@ main:focus{outline:0}
 .msg{min-height:20px;font-size:12px}
 .ctl{border:1px solid var(--line-d);padding:10px}
 .notice{padding:6px 9px;margin-bottom:10px;border:1px solid #8A5A00;background:#FFF8E5;color:#5C3D00;font-weight:700}
-.more{font-size:12px;color:var(--blue);text-decoration:underline}
+.loading{min-height:380px;padding-top:160px}
+.first{min-height:1600px}
+.more{display:inline-block;line-height:24px;font-size:12px;color:var(--blue);text-decoration:underline}
 .ctl td .sub{margin-left:4px}
 .seg{display:inline-flex;margin-right:4px}
 .seg button{min-width:46px;margin-left:-1px}
@@ -128,8 +130,7 @@ main:focus{outline:0}
 .plot .target{fill:var(--red);paint-order:stroke;stroke:#FFF;stroke-width:3px}
 .plot .note{fill:#464C53}
 .plot .mark{font-size:15px;font-weight:700}
-.plot .mark[fill="#C2410C"]{fill:#C2410C}
-.plot .mark[fill="#0E8F9E"]{fill:#0E8F9E}
+.plot .mark.hold{fill:#9A3412}.plot .mark.plan{fill:#08626C}
 .tip{position:absolute;top:26px;z-index:2;min-width:150px;padding:6px 9px;border:1px solid #464C53;background:#FFF;font-size:12px;pointer-events:none;white-space:nowrap}
 .tip div{display:flex;justify-content:space-between;gap:14px}
 .tip em{display:inline-block;width:10px;height:3px;margin-right:5px;vertical-align:3px}
@@ -148,6 +149,7 @@ dialog h2{padding:8px 14px;background:var(--blue);color:#FFF;font-size:14px}
 header{height:auto;flex-wrap:wrap;gap:6px;padding:9px 12px}
 .brand{gap:9px}.brand img{width:92px;height:auto}.brand span{padding-left:9px;font-size:14px}
 .user{width:100%;justify-content:space-between;font-size:12px;gap:6px}
+.sec-head,.title{flex-wrap:wrap}.sec-head h2{white-space:nowrap}
 .bar{padding:0;height:44px}.bar>a{display:none}
 .burger{display:block;width:100%;height:44px;border:0;background:var(--blue);color:#FFF;font-weight:700;text-align:left;padding:0 14px}
 .burger:hover{background:var(--blue)}

@@ -30,13 +30,22 @@ const { default: worker } = await import("./dist/server/index.js");
 let sql;
 try {
   sql = new DatabaseSync(RADON_DB);
-  sql.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000");
-  sql.exec("CREATE TABLE IF NOT EXISTS _migrations(name TEXT PRIMARY KEY, applied_at INTEGER)");
+  sql.exec(
+    "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000",
+  );
+  sql.exec(
+    "CREATE TABLE IF NOT EXISTS _migrations(name TEXT PRIMARY KEY, applied_at INTEGER)",
+  );
   const dir = path.join(root, "drizzle");
-  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".sql")).sort()) {
+  for (const f of fs
+    .readdirSync(dir)
+    .filter((n) => n.endsWith(".sql"))
+    .sort()) {
     if (sql.prepare("SELECT 1 FROM _migrations WHERE name=?").get(f)) continue;
     sql.exec("BEGIN");
-    for (const s of fs.readFileSync(path.join(dir, f), "utf8").split("--> statement-breakpoint"))
+    for (const s of fs
+      .readFileSync(path.join(dir, f), "utf8")
+      .split("--> statement-breakpoint"))
       sql.exec(s);
     sql.prepare("INSERT INTO _migrations VALUES(?,?)").run(f, Date.now());
     sql.exec("COMMIT");
@@ -57,12 +66,19 @@ class Statement {
   exec() {
     const s = (cached[this.text] ??= sql.prepare(this.text));
     if (/^\s*(SELECT|WITH)/i.test(this.text))
-      return { success: true, results: s.all(...this.args).map(plain), meta: { changes: 0 } };
+      return {
+        success: true,
+        results: s.all(...this.args).map(plain),
+        meta: { changes: 0 },
+      };
     const r = s.run(...this.args);
     return {
       success: true,
       results: [],
-      meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) },
+      meta: {
+        changes: Number(r.changes),
+        last_row_id: Number(r.lastInsertRowid),
+      },
     };
   }
   async all() {
@@ -93,10 +109,17 @@ const DB = {
 };
 const BOARD_TOKEN = (process.env.BOARD_TOKEN || "").trim();
 if (!BOARD_TOKEN) console.log("BOARD_TOKEN 없음: /api/command 사용 안 함");
-const env = { RADON_TOKEN: RADON_TOKEN.trim(), ADMIN_KEY: ADMIN_KEY.trim(), BOARD_TOKEN, DB };
+const env = {
+  RADON_TOKEN: RADON_TOKEN.trim(),
+  ADMIN_KEY: ADMIN_KEY.trim(),
+  BOARD_TOKEN,
+  DB,
+};
 env.COMMAND_LINK = process.env.COMMAND_LINK === "on" ? "on" : "off";
 console.log("현장 지시 전달(COMMAND_LINK): " + env.COMMAND_LINK);
-const ctx = { waitUntil: (p) => Promise.resolve(p).catch((e) => console.error(e.message)) };
+const ctx = {
+  waitUntil: (p) => Promise.resolve(p).catch((e) => console.error(e.message)),
+};
 
 /* ---- 관리자 키 오입력 제한: 주소마다 15분에 10회, 전체 100회 ---- */
 const WINDOW = 15 * 60000,
@@ -107,17 +130,22 @@ const count = (k, now) => {
   else fails.delete(k);
   return a;
 };
-const blocked = (ip, now) => count(ip, now).length >= 10 || count("*", now).length >= 100;
+const blocked = (ip, now) =>
+  count(ip, now).length >= 10 || count("*", now).length >= 100;
 setInterval(() => {
   const now = Date.now();
   for (const k of fails.keys()) count(k, now);
 }, WINDOW).unref();
 
 /* ---- 응답 머리글 ---- */
-const page = await (await worker.fetch(new Request("http://localhost/"), env, ctx)).text();
+const page = await (
+  await worker.fetch(new Request("http://localhost/"), env, ctx)
+).text();
 const hash = (tag) =>
   [...page.matchAll(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g"))]
-    .map((m) => `'sha256-${createHash("sha256").update(m[1]).digest("base64")}'`)
+    .map(
+      (m) => `'sha256-${createHash("sha256").update(m[1]).digest("base64")}'`,
+    )
     .join(" ");
 const security = {
   "Content-Security-Policy":
@@ -166,16 +194,28 @@ async function handle(req, res) {
   const url = new URL(req.url, proto + "://localhost");
   const file = statics.get(url.pathname);
   if (file && ["GET", "HEAD"].includes(req.method))
-    return send(200, { "content-type": file.type, "cache-control": "public, max-age=2592000" }, file.body);
+    return send(
+      200,
+      { "content-type": file.type, "cache-control": "public, max-age=2592000" },
+      file.body,
+    );
 
   const now = Date.now(),
     auth = req.headers.authorization;
   const tries = auth || url.pathname === "/api/login";
   if (tries && blocked(ip, now))
-    return send(429, { "retry-after": "900", "content-type": "application/json" }, Buffer.from("{}"));
+    return send(
+      429,
+      { "retry-after": "900", "content-type": "application/json" },
+      Buffer.from("{}"),
+    );
   // 다른 사이트에서 보낸 변경 요청 거부
   const origin = req.headers.origin;
-  if (origin && !["GET", "HEAD"].includes(req.method) && URL.parse(origin)?.host !== req.headers.host)
+  if (
+    origin &&
+    !["GET", "HEAD"].includes(req.method) &&
+    URL.parse(origin)?.host !== req.headers.host
+  )
     return send(403, { "content-type": "application/json" }, Buffer.from("{}"));
   let body;
   if (!["GET", "HEAD"].includes(req.method)) {
@@ -192,23 +232,35 @@ async function handle(req, res) {
   if (auth) headers.authorization = auth;
   if (req.headers.cookie) headers.cookie = req.headers.cookie;
   const out = await worker.fetch(
-    new Request(url, { method: req.method === "HEAD" ? "GET" : req.method, headers, body }),
+    new Request(url, {
+      method: req.method === "HEAD" ? "GET" : req.method,
+      headers,
+      body,
+    }),
     env,
     ctx,
   );
   if (tries && out.status === 401)
     for (const k of [ip, "*"]) fails.set(k, [...count(k, now), now]);
-  send(out.status, Object.fromEntries(out.headers), Buffer.from(await out.arrayBuffer()));
+  send(
+    out.status,
+    Object.fromEntries(out.headers),
+    Buffer.from(await out.arrayBuffer()),
+  );
 }
-const server = http.createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (req, res) =>
-  handle(req, res).catch((e) => {
-    console.error(e.name, e.message);
-    if (!res.headersSent) res.writeHead(500);
-    res.end();
-  }),
+const server = http.createServer(
+  { requestTimeout: 15000, headersTimeout: 10000 },
+  (req, res) =>
+    handle(req, res).catch((e) => {
+      console.error(e.name, e.message);
+      if (!res.headersSent) res.writeHead(500);
+      res.end();
+    }),
 );
 server.on("error", (e) => stop(e.message));
-server.listen(PORT, HOST, () => console.log(`http://${HOST}:${PORT} 실행 중, 자료 ${RADON_DB}`));
+server.listen(PORT, HOST, () =>
+  console.log(`http://${HOST}:${PORT} 실행 중, 자료 ${RADON_DB}`),
+);
 for (const s of ["SIGTERM", "SIGINT"])
   process.on(s, () => {
     server.close(() => {

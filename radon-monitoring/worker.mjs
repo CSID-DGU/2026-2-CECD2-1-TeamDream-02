@@ -139,9 +139,14 @@ async function readWeather(now) {
   weather.tried = now;
   const [o, f] = await Promise.allSettled([observed(now), forecasted()]);
   const next = { ...weather };
-  if (o.status === "fulfilled") Object.assign(next, { obs: o.value, obsAt: now });
+  if (o.status === "fulfilled")
+    Object.assign(next, { obs: o.value, obsAt: now });
   if (f.status === "fulfilled")
-    Object.assign(next, { fc: f.value.rows, issued: f.value.issued, fcAt: now });
+    Object.assign(next, {
+      fc: f.value.rows,
+      issued: f.value.issued,
+      fcAt: now,
+    });
   // 실패한 쪽이 있으면 2분 뒤 다시 시도
   if (o.status !== "fulfilled" || f.status !== "fulfilled") {
     next.tried = now - 8 * MIN;
@@ -150,7 +155,10 @@ async function readWeather(now) {
   weather = next;
 }
 
-let cache, pending, tried = 0, failure;
+let cache,
+  pending,
+  tried = 0,
+  failure;
 async function read(token, db) {
   const now = Date.now();
   const boards = await get(token, "boards").then((r) => r.json());
@@ -194,7 +202,10 @@ async function read(token, db) {
 }
 /* 모든 접속자가 1분에 한 번 받은 자료를 함께 쓴다. 수신 실패 때는 마지막 자료를 유지한다. */
 async function latest(env, ctx) {
-  if ((!cache || Date.now() - cache.now > 60000) && Date.now() - tried > 15000) {
+  if (
+    (!cache || Date.now() - cache.now > 60000) &&
+    Date.now() - tried > 15000
+  ) {
     pending ??= read(
       env.RADON_TOKEN || globalThis.process?.env?.RADON_TOKEN,
       env.DB,
@@ -202,6 +213,13 @@ async function latest(env, ctx) {
       .then((d) => {
         cache = d;
         failure = null;
+        // 기간 조회가 빨리 끝나도록 공용 구역 자료를 미리 받는다.
+        ctx.waitUntil(
+          readCommon(
+            env.RADON_TOKEN || globalThis.process?.env?.RADON_TOKEN,
+            Date.now(),
+          ).catch((e) => console.error("common", e.message)),
+        );
         if (env.DB)
           ctx.waitUntil(
             persist(env.DB, d.list)
@@ -216,20 +234,30 @@ async function latest(env, ctx) {
         console.error("read", failure);
       })
       .finally(() => (pending = null));
-    await pending;
+    // 수신이 늦으면 4초만 기다리고 마지막 자료로 답한다. 새 자료는 다음 조회에 쓴다.
+    await Promise.race([pending, new Promise((r) => setTimeout(r, 4000))]);
   }
-  if (!cache && env.DB)
-    cache = await restore(env.DB, Date.now() - SPAN).catch(() => null);
+  if (!cache && env.DB) {
+    const old = await restore(env.DB, Date.now() - SPAN).catch(() => null);
+    cache ??= old;
+  }
+  if (!cache && pending) await pending;
   if (!cache) throw Error(failure || "unavailable");
   return cache;
 }
 
-/* 공용구역 보드: 시계 없이 기록된 구간은 복원한 기동 시각(common_times.json, 오차 주간 5분, 야간 최대 48분)으로 시각을 정한다 */
+/* 공용 구역 보드: 시계 없이 기록된 구간은 복원한 기동 시각(common_times.json, 오차 주간 5분, 야간 최대 48분)으로 시각을 정한다 */
 let common = [],
   commonCursor = 0,
-  commonAt = 0;
-async function readCommon(token, now) {
-  if (now - commonAt < 10 * MIN) return common;
+  commonAt = 0,
+  commonJob;
+function readCommon(token, now) {
+  if (now - commonAt < 10 * MIN) return Promise.resolve(common);
+  return (commonJob ??= loadCommon(token, now).finally(
+    () => (commonJob = null),
+  ));
+}
+async function loadCommon(token, now) {
   const rows = await records(token, "board=radon2&event=sample", commonCursor);
   for (const r of rows) {
     commonCursor = Math.max(commonCursor, r.id);
@@ -274,6 +302,11 @@ const mean = (a) => {
 };
 const fanAt = (fan, t) =>
   fan.find((f) => f.start <= t && t <= f.end)?.on ?? null;
+/* 감시 장치는 5분마다 자료를 보낸다. 15분 안에 받은 상태는 현재까지 이어진 것으로 본다. */
+const untilNow = (fan, servoTime) =>
+  fan.length && Date.now() - servoTime < 15 * MIN
+    ? [...fan.slice(0, -1), { ...fan.at(-1), end: Date.now() }]
+    : fan;
 async function history(env, ctx, url) {
   const date = url.searchParams.get("date") || "",
     days = Number(url.searchParams.get("days") || 1),
@@ -287,15 +320,18 @@ async function history(env, ctx, url) {
     ![60, 600, 3600].includes(step)
   )
     return json({ error: true, reason: "range" }, 422);
-  const { fan } = await latest(env, ctx);
+  const last = await latest(env, ctx),
+    fan = untilNow(last.fan, last.servoTime);
   const token = env.RADON_TOKEN || globalThis.process?.env?.RADON_TOKEN;
   const end = start + days * DAY;
   const shared = (await readCommon(token, now)).filter(
     (r) => r.time >= start && r.time < end,
   );
-  const list = [];
-  for (let i = 0; i < days && start + i * DAY <= now; i++)
-    list.push(await oneDay(token, start + i * DAY, now));
+  const list = await Promise.all(
+    Array.from({ length: days }, (_, i) => start + i * DAY)
+      .filter((day) => day <= now)
+      .map((day) => oneDay(token, day, now)),
+  );
   const buckets = new Map(),
     ms = step * 1000;
   const slot = (t) => {
@@ -318,7 +354,7 @@ async function history(env, ctx, url) {
         humidity: mean(b.r.map((r) => r.humidity)),
         pressure: mean(b.r.map((r) => r.pressure)),
         common: mean(b.c),
-        fan: fanAt(fan, time + ms / 2),
+        fan: fanAt(fan, Math.min(time + ms / 2, now)),
       })),
     fan: fan.filter((f) => f.end > start && f.start < end),
   });
@@ -441,7 +477,10 @@ export default {
         return await control(req, env, url);
       if (path === "/api/command" || path === "/api/command/ack") {
         if (!isBoard(req, env)) return json({}, 401);
-        if (path === "/api/command/ack") return linked(env) ? await ack(req, env) : json({ ok: true, stored: false });
+        if (path === "/api/command/ack")
+          return linked(env)
+            ? await ack(req, env)
+            : json({ ok: true, stored: false });
         if (req.method !== "GET") return json({}, 405);
         return await command(env, ctx);
       }
@@ -467,7 +506,9 @@ export default {
                 ).filter((r) => r.time >= since),
               ).map(({ time, value }) => ({ time, value }))
             : [],
-        fan: d.fan.filter((f) => f.end > d.now - 8 * DAY),
+        fan: untilNow(d.fan, d.servoTime).filter(
+          (f) => f.end > d.now - 8 * DAY,
+        ),
         weather: {
           obs: weather.obs.filter((o) => o.time >= since),
           fc: weather.fc.filter((f) => f.time > d.now - HOUR),

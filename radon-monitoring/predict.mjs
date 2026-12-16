@@ -63,6 +63,7 @@ export function predict({ now, radon, fan, weather, control }) {
     entries: wins,
     overrides: commands,
     target: settings.target,
+    margin: settings.margin,
     minRunMin: settings.minRun,
     minOffMin: settings.minOff,
   });
@@ -70,8 +71,12 @@ export function predict({ now, radon, fan, weather, control }) {
   const runs = segments
     .filter((r) => r.on)
     .map((r) => {
-      const cmd = commands.find((c) => c.on && c.start < r.end && c.end > r.start);
-      const i = wins.findIndex((w) => w.end > r.start && w.start < r.end + 12 * HOUR);
+      const cmd = commands.find(
+        (c) => c.on && c.start < r.end && c.end > r.start,
+      );
+      const i = wins.findIndex(
+        (w) => w.end > r.start && w.start < r.end + 12 * HOUR,
+      );
       const reached = !(auto.entryPeaks?.[i] > settings.target + 0.5);
       return {
         start: r.start,

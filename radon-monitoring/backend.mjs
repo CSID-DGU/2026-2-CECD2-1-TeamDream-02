@@ -7,12 +7,18 @@ function respond(body, status = 200) {
 /* ---- 관리자: 환경 변수 ADMIN_KEY 하나. 화면은 세션 쿠키, API 는 Bearer 키 ---- */
 const SESSION_MS = 8 * 3600000;
 const hash = async (text) =>
-  [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))]
+  [
+    ...new Uint8Array(
+      await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+    ),
+  ]
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
 const same = async (a, b) => !!a && !!b && (await hash(a)) === (await hash(b));
 const cookieOf = (req) =>
-  req.headers.get("Cookie")?.match(/(?:^|;\s*)radon_session=([0-9a-f]{64})(?:;|$)/)?.[1];
+  req.headers
+    .get("Cookie")
+    ?.match(/(?:^|;\s*)radon_session=([0-9a-f]{64})(?:;|$)/)?.[1];
 const cookie = (value, age) =>
   `radon_session=${value}; Path=/; Max-Age=${age}; HttpOnly; Secure; SameSite=Strict`;
 async function session(req, env) {
@@ -41,17 +47,22 @@ export async function account(req, env, url) {
     age = 0;
   if (url.pathname === "/api/login") {
     const body = await req.json().catch(() => null);
-    if (typeof body?.key !== "string" || !(await same(body.key.trim(), env.ADMIN_KEY)))
+    if (
+      typeof body?.key !== "string" ||
+      !(await same(body.key.trim(), env.ADMIN_KEY))
+    )
       return respond({}, 401);
     value = [...crypto.getRandomValues(new Uint8Array(32))]
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
     age = SESSION_MS / 1000;
     await env.DB.batch([
-      env.DB.prepare("DELETE FROM admin_sessions WHERE expires_at<=?").bind(now),
-      env.DB
-        .prepare("INSERT INTO admin_sessions(token_hash,created_at,expires_at) VALUES(?,?,?)")
-        .bind(await hash(value), now, now + SESSION_MS),
+      env.DB.prepare("DELETE FROM admin_sessions WHERE expires_at<=?").bind(
+        now,
+      ),
+      env.DB.prepare(
+        "INSERT INTO admin_sessions(token_hash,created_at,expires_at) VALUES(?,?,?)",
+      ).bind(await hash(value), now, now + SESSION_MS),
       log(env.DB, "관리자", "로그인"),
     ]);
   } else {
@@ -63,7 +74,12 @@ export async function account(req, env, url) {
   }
   return Response.json(
     { admin: !!value, expires: value ? now + SESSION_MS : null },
-    { headers: { "Cache-Control": "no-store", "Set-Cookie": cookie(value, age) } },
+    {
+      headers: {
+        "Cache-Control": "no-store",
+        "Set-Cookie": cookie(value, age),
+      },
+    },
   );
 }
 const log = (db, action, detail) =>
@@ -135,8 +151,17 @@ export async function schedules(req, env, url) {
   else if (method !== "GET" || match[1]) return respond({}, 405);
   if (stmt) {
     if (!(await stmt.run()).meta.changes) return respond({}, 409);
-    const word = { POST: "등록", PUT: "수정", PATCH: "사용 변경", DELETE: "삭제" };
-    await log(db, "출입 일정", word[method] + (id ? " (번호 " + id + ")" : "")).run();
+    const word = {
+      POST: "등록",
+      PUT: "수정",
+      PATCH: "사용 변경",
+      DELETE: "삭제",
+    };
+    await log(
+      db,
+      "출입 일정",
+      word[method] + (id ? " (번호 " + id + ")" : ""),
+    ).run();
   }
   const rows = await db
     .prepare("SELECT * FROM work_schedules ORDER BY start,id")
@@ -185,6 +210,7 @@ export async function persist(db, list) {
 export const defaults = {
   mode: "auto",
   target: 148,
+  margin: 20, // 계획은 목표값에서 이 값을 뺀 농도를 기준으로 세운다
   minRun: 60,
   minOff: 60,
   revision: 0,
@@ -210,6 +236,7 @@ export async function loadControl(db, now) {
       ? {
           mode: s.mode,
           target: s.target,
+          margin: s.margin,
           minRun: s.min_run,
           minOff: s.min_off,
           revision: s.revision,
@@ -236,7 +263,7 @@ export async function loadControl(db, now) {
 const modeWord = { auto: "자동", manual: "수동" };
 const within = (v, lo, hi) => Number.isFinite(v) && v >= lo && v <= hi;
 
-/* PUT    /api/control              {mode,target,minRun,minOff,revision}
+/* PUT    /api/control              {mode,target,margin,minRun,minOff,revision}
    POST   /api/control/commands     {state:"on"|"off", minutes}   -> 수동 방식으로 전환
    DELETE /api/control/commands/:id
    GET    /api/control/log                                                     */
@@ -252,11 +279,19 @@ export async function control(req, env, url) {
   const store = (s) =>
     db
       .prepare(
-        "INSERT INTO control_settings(id,mode,target,min_run,min_off,revision,updated_at) VALUES(1,?,?,?,?,?,?) " +
-          "ON CONFLICT(id) DO UPDATE SET mode=excluded.mode,target=excluded.target,min_run=excluded.min_run," +
+        "INSERT INTO control_settings(id,mode,target,margin,min_run,min_off,revision,updated_at) VALUES(1,?,?,?,?,?,?,?) " +
+          "ON CONFLICT(id) DO UPDATE SET mode=excluded.mode,target=excluded.target,margin=excluded.margin,min_run=excluded.min_run," +
           "min_off=excluded.min_off,revision=excluded.revision,updated_at=excluded.updated_at WHERE control_settings.revision=excluded.revision-1",
       )
-      .bind(s.mode, s.target, s.minRun, s.minOff, settings.revision + 1, now);
+      .bind(
+        s.mode,
+        s.target,
+        s.margin,
+        s.minRun,
+        s.minOff,
+        settings.revision + 1,
+        now,
+      );
 
   if (req.method === "GET" && path === "") return respond({ ok: true });
   if (req.method === "GET" && path === "/log") {
@@ -270,6 +305,7 @@ export async function control(req, env, url) {
       !body ||
       !(body.mode in modeWord) ||
       !within(body.target, 20, 1000) ||
+      !within(body.margin, 0, body.target / 2) ||
       !Number.isInteger(body.minRun) ||
       !within(body.minRun, 10, 720) ||
       !Number.isInteger(body.minOff) ||
@@ -290,7 +326,7 @@ export async function control(req, env, url) {
     await log(
       db,
       "운전 설정",
-      `${modeWord[body.mode]}, 목표값 ${body.target} Bq/㎥, 최소 운전 ${body.minRun}분, 최소 정지 ${body.minOff}분`,
+      `${modeWord[body.mode]}, 목표값 ${body.target} Bq/㎥, 목표 여유 ${body.margin} Bq/㎥, 최소 운전 ${body.minRun}분, 최소 정지 ${body.minOff}분`,
     ).run();
     return respond({ ok: true });
   }
@@ -350,7 +386,12 @@ export async function decision(db, now, mode, fan, source) {
     .prepare("SELECT * FROM board_commands ORDER BY id DESC LIMIT 1")
     .first();
   const value = fan == null ? null : +fan;
-  if (last && last.mode === mode && last.fan === value && last.source === source)
+  if (
+    last &&
+    last.mode === mode &&
+    last.fan === value &&
+    last.source === source
+  )
     return "c" + last.id;
   const done = await db
     .prepare("INSERT INTO board_commands(time,mode,fan,source) VALUES(?,?,?,?)")
@@ -380,7 +421,14 @@ export async function ack(req, env) {
   await env.DB.prepare(
     "INSERT INTO board_acks(command_id,result,lamp1,lamp2,at_ms,received_at) VALUES(?,?,?,?,?,?)",
   )
-    .bind(b.id, b.result, bit(b.lamp[0]), bit(b.lamp[1]), Math.round(b.at_ms), Date.now())
+    .bind(
+      b.id,
+      b.result,
+      bit(b.lamp[0]),
+      bit(b.lamp[1]),
+      Math.round(b.at_ms),
+      Date.now(),
+    )
     .run();
   return respond({ ok: true });
 }
@@ -403,7 +451,9 @@ export const keep = (db, d) =>
 export async function restore(db, since) {
   const [last, rows] = await db.batch([
     db.prepare("SELECT json FROM last_data WHERE id=1"),
-    db.prepare("SELECT * FROM measurements WHERE time>=? ORDER BY time").bind(since),
+    db
+      .prepare("SELECT * FROM measurements WHERE time>=? ORDER BY time")
+      .bind(since),
   ]);
   return last.results[0]
     ? { ...JSON.parse(last.results[0].json), list: rows.results }

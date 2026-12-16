@@ -11,7 +11,7 @@
 | `backend.mjs` | 로그인, 출입 일정, 운전 설정, 보드 지시 (D1 또는 SQLite) |
 | `weather.mjs` | 기상청 관측(서울 108)과 단기예보 |
 | `predict.mjs`, `forecast.mjs`, `model.json` | 예측과 운전 계획 |
-| `common_times.json` | 공용구역 보드의 기동 시각 복원값 |
+| `common_times.json` | 공용 구역 보드의 기동 시각 복원값 |
 | `server.js` | 자체 서버 실행 파일 (Node, 외부 패키지 없음) |
 | `src/`, `public/` | 화면, 글꼴 (Pretendard GOV, SIL OFL 1.1) |
 | `drizzle/` | 표 생성 SQL |

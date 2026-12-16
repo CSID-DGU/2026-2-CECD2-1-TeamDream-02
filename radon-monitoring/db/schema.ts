@@ -6,7 +6,7 @@ export const samples=sqliteTable('measurements',{id:integer().primaryKey(),time:
 export const forecasts=sqliteTable('forecasts',{time:integer().primaryKey(),predicted:real(),threshold:real(),status:text()})
 // 운전 제어 (0001): 현재 설정 1행, 수동 지시, 변경 이력
 export const controlSettings=sqliteTable('control_settings',{
- id:integer().primaryKey(),mode:text().notNull(),target:real().notNull(),min_run:integer().notNull(),min_off:integer().notNull(),revision:integer().notNull().default(1),updated_at:integer().notNull()
+ id:integer().primaryKey(),mode:text().notNull(),target:real().notNull(),min_run:integer().notNull(),min_off:integer().notNull(),revision:integer().notNull().default(1),updated_at:integer().notNull(),margin:real().notNull().default(20)
 })
 export const controlCommands=sqliteTable('control_commands',{
  id:integer().primaryKey({autoIncrement:true}),state:text().notNull(),start:integer().notNull(),end:integer().notNull(),created_at:integer().notNull(),cancelled_at:integer()
