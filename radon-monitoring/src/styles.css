@@ -115,6 +115,9 @@ main:focus{outline:0}
 .st.bad{border-color:var(--red);color:var(--red)}
 .st.wait{border-color:#8A5A00;color:#8A5A00}
 .edit{border:1px solid var(--line-d);padding:8px;margin-bottom:8px;background:#FFF}
+.edit .form{table-layout:fixed}
+.edit #e-name{width:100%;max-width:320px}
+.name{max-width:220px;word-break:break-word}
 .days label{display:inline-block;margin-right:8px}
 
 .legend{display:flex;flex-wrap:wrap;gap:2px 16px;font-size:12px;padding:2px 0 4px}
@@ -129,7 +132,7 @@ main:focus{outline:0}
 .plot .axis .day,.plot .now{font-weight:700;fill:var(--text)}
 .plot .target{fill:var(--red);paint-order:stroke;stroke:#FFF;stroke-width:3px}
 .plot .note{fill:#464C53}
-.plot .mark{font-size:15px;font-weight:700}
+.plot .mark{font-size:15px;font-weight:700;paint-order:stroke;stroke:#FFF;stroke-width:3px}
 .plot .mark.hold{fill:#9A3412}.plot .mark.plan{fill:#08626C}
 .tip{position:absolute;top:26px;z-index:2;min-width:150px;padding:6px 9px;border:1px solid #464C53;background:#FFF;font-size:12px;pointer-events:none;white-space:nowrap}
 .tip div{display:flex;justify-content:space-between;gap:14px}
@@ -165,7 +168,7 @@ input[type=checkbox],input[type=radio]{width:20px;height:20px;vertical-align:-5p
 .summary div:nth-child(odd){border-left:0}.summary div:nth-child(5){border-left:0}
 .summary div:nth-child(n+3) dt{border-top:1px solid var(--line)}
 .summary div:last-child:nth-child(odd){grid-column:1/-1}
-.grid td{white-space:nowrap}.ctl .grid td{white-space:normal}
+.grid td{white-space:nowrap}.grid td.name{white-space:normal;min-width:90px;max-width:140px}.ctl .grid td{white-space:normal}
 input,select{font-size:16px}
 .cond{gap:8px 14px}
 footer{display:block}footer span{display:block}

@@ -15,7 +15,9 @@ export const wday = (t) => week[new Date(t + KST).getUTCDay()];
 export const span = (ms) => {
   const m = Math.round(ms / MIN),
     h = Math.floor(m / 60);
-  return (h ? h + "시간 " : "") + (m % 60 || !h ? (m % 60) + "분" : "").trim();
+  return (
+    (h ? h + "시간 " : "") + (m % 60 || !h ? (m % 60) + "분" : "")
+  ).trim();
 };
 export const fix = (v, n = 0) =>
   v == null || !Number.isFinite(v) ? "-" : v.toFixed(n);

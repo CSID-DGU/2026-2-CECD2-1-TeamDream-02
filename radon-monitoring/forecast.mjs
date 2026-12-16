@@ -49,7 +49,7 @@ function recover(R, now) {
   }
   for (let i = 0; i < n; i++) { Q[i * W] += rho * rho; b[i] += rho * rho * m; }
   const free = new Uint8Array(n).fill(1), x = new Float64Array(n); let best = n + 1, tries = 3;
-  for (let it = 0; it < 120; it++) {
+  for (let it = 0; it < 5000; it++) {                         // usually 15 to 50 rounds; the one-at-a-time rule can need over 1,000
     const idx = []; for (let i = 0; i < n; i++) if (free[i]) idx.push(i);
     const s = bandSolve(Q, n, bw, idx, b); x.fill(0); idx.forEach((i, j) => { x[i] = s[j]; });
     const bad = [];

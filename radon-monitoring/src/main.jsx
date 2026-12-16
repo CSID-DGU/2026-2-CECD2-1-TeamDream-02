@@ -471,11 +471,14 @@ function Graph({ d, view, setView, fail }) {
           ...(past
             ? []
             : [
-                ["dash", color.hold, "① 현재 운전 상태 유지 예측"],
-                ["line", color.plan, `② ${label.replace(" (미적용)", "")} 예측`],
+                ["dash", color.hold, "① 현재 상태 유지 예측"],
+                [
+                  "line",
+                  color.plan,
+                  `② ${label.replace(" (미적용)", "")} 예측`,
+                ],
                 ["band", "#464C53", "예측 범위"],
               ]),
-          ["thin", color.target, "관리 목표값"],
           ["box", color.on, "운전"],
           ["box", "#FFFFFF", "정지"],
         ]}
@@ -541,7 +544,10 @@ function Graph({ d, view, setView, fail }) {
               5분, 야간 최대 48분)
             </li>
           )}
-        <li>관리 목표값 148 Bq/㎥: 다중이용시설 실내 라돈 권고기준 준용</li>
+        <li>
+          148 Bq/㎥: 다중이용시설 실내 라돈 권고기준. 관리 목표값의 기본값으로
+          사용
+        </li>
       </ul>
     </>
   );
@@ -1231,7 +1237,7 @@ function Entries({ d, admin }) {
             {list.map((s, i) => (
               <tr key={s.id} className={s.enabled ? "" : "dim"}>
                 <td>{i + 1}</td>
-                <td>{s.name ?? "비공개"}</td>
+                <td className="name">{s.name ?? "비공개"}</td>
                 <td className="nowrap">
                   {s.start} ~ {s.end < s.start && "다음 날 "}
                   {s.end}

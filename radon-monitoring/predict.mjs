@@ -58,6 +58,10 @@ export function predict({ now, radon, fan, weather, control }) {
   };
   const hold = forecast({ ...input, plan: [{ time: now, on }] });
   if (!hold.length) throw Error("측정 자료 부족");
+  // 예측선의 시작값은 측정값과 같아야 한다. 크게 다르면 계산 실패로 보고 표시하지 않는다.
+  const latest = radon.at(-1).value;
+  if (Math.abs(hold[0].value - latest) > Math.max(15, latest * 0.15))
+    throw Error("계산값과 측정값 불일치");
   const auto = plan({
     ...input,
     entries: wins,
@@ -70,21 +74,26 @@ export function predict({ now, radon, fan, weather, control }) {
   const segments = spans(auto.fan, end);
   const runs = segments
     .filter((r) => r.on)
-    .map((r) => {
+    .map((r, k, list) => {
       const cmd = commands.find(
         (c) => c.on && c.start < r.end && c.end > r.start,
       );
-      const i = wins.findIndex(
-        (w) => w.end > r.start && w.start < r.end + 12 * HOUR,
-      );
-      const reached = !(auto.entryPeaks?.[i] > settings.target + 0.5);
+      // 이 운전이 대비하는 출입: 운전 시작 뒤에 끝나고, 다음 운전 시작 전에 시작하는 일정
+      const next = list[k + 1]?.start ?? Infinity;
+      const own = wins
+        .map((w, i) => ({ ...w, peak: auto.entryPeaks?.[i] }))
+        .filter(
+          (w) => w.end > r.start && w.start < Math.min(next, r.end + 12 * HOUR),
+        );
+      const reached = own.every((w) => !(w.peak > settings.target + 0.5));
+      const more = own.length > 1 ? ` 외 ${own.length - 1}건` : "";
       return {
         start: r.start,
         end: r.end,
         reason: cmd
           ? "수동 지시"
-          : i >= 0
-            ? `출입(${clock(wins[i].start)}~${clock(wins[i].end)}) ${reached ? "중 목표값 이하 유지" : "전 환기"}`
+          : own.length
+            ? `출입(${clock(own[0].start)}~${clock(own[0].end)})${more} ${reached ? "중 목표값 이하 유지" : "전 환기"}`
             : "최소 운전 시간",
       };
     });

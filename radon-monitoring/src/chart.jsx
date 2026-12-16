@@ -302,7 +302,7 @@ export function RadonChart({
             ))}
           </g>
           <text className="unit" x={L} y={12}>
-            Bq/㎥, 4시간 평균
+            {small ? "Bq/㎥" : "Bq/㎥, 4시간 평균"}
           </text>
           <clipPath id={clip}>
             <rect x={L} y={top} width={R - L} height={H} />
@@ -433,7 +433,12 @@ export function RadonChart({
                 stroke="#1E2124"
                 strokeWidth="1.5"
               />
-              <text className="now" x={x(now)} y={12} textAnchor="middle">
+              <text
+                className="now"
+                x={Math.max(Math.min(x(now), R - 30), small ? L + 72 : 0)}
+                y={12}
+                textAnchor="middle"
+              >
                 현재 {hm(now)}
               </text>
             </>
