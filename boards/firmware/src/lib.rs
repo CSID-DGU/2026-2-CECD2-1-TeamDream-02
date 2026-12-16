@@ -1,5 +1,6 @@
 pub mod ads1115;
 pub mod bme280;
+pub mod control;
 pub mod fsutil;
 pub mod i2c;
 pub mod ina226;

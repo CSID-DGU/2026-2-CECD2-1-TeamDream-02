@@ -4,6 +4,7 @@
 //!                         a "led_change" record when a light switches, a "servo" record for every press
 //! servo press N [US]      ask the running logger to press with servo N (1 or 2), optionally to US instead of
 //!                         the configured position; prints its answer
+//! servo control [DIR]     press for the fan planner's command; off without /etc/cse/control.conf (src/control.rs)
 //! Only `log` touches the hardware, so readings and motion never overlap. A press moves one servo from its rest
 //! position to the press position and back, in small steps, and switches the signal off again.
 use firmware::i2c::Bus;
@@ -320,17 +321,17 @@ fn run(dir: &Path, sample_s: Option<u64>) -> io::Result<()> {
     Ok(())
 }
 
-/// Client side of `press`: talks to the running logger.
-fn press_request(args: &[String]) -> io::Result<()> {
+/// Client side of `press`: asks the running logger, returns its answer. `what` is "N [US]".
+fn ask_to_press(what: &str) -> io::Result<String> {
     let sock = std::env::var("CSE_SERVO_SOCK").unwrap_or_else(|_| format!("/var/lib/cse-servo/{SOCKET}"));
     let mut stream = UnixStream::connect(&sock).map_err(|e| io::Error::other(format!("{sock}: {e} (is the servo logger running?)")))?;
     stream.set_read_timeout(Some(Duration::from_secs(60)))?;
-    stream.write_all(format!("press {}\n", args[2..].join(" ")).as_bytes())?;
+    stream.write_all(format!("press {what}\n").as_bytes())?;
     let mut reply = String::new();
     BufReader::new(&stream).read_line(&mut reply)?;
-    println!("{}", reply.trim());
+    let reply = reply.trim().to_owned();
     let ok = serde_json::from_str::<serde_json::Value>(&reply).ok().and_then(|v| v["ok"].as_bool()).unwrap_or(false);
-    if ok { Ok(()) } else { Err(io::Error::other("press failed")) }
+    if ok { Ok(reply) } else { Err(io::Error::other(format!("press failed: {reply}"))) }
 }
 
 fn main() -> io::Result<()> {
@@ -341,7 +342,8 @@ fn main() -> io::Result<()> {
             let secs = args.get(3).map(|s| s.parse()).transpose().map_err(io::Error::other)?;
             run(Path::new(&dir), secs)
         }
-        Some("press") if args.len() >= 3 => press_request(&args),
+        Some("press") if args.len() >= 3 => ask_to_press(&args[2..].join(" ")).map(|reply| println!("{reply}")),
+        Some("control") => firmware::control::main_from_args(&args, &|servo| ask_to_press(&servo.to_string())),
         Some("upload") => firmware::upload::main_from_args(&args),
         Some("check") | None => {
             let mut errors = Vec::new();
@@ -361,7 +363,7 @@ fn main() -> io::Result<()> {
             Ok(())
         }
         Some(other) => {
-            eprintln!("unknown command {other}; use: check | log [DIR] [SEC] | press N [US] | upload [DIR] [once] | version");
+            eprintln!("unknown command {other}; use: check | log [DIR] [SEC] | press N [US] | upload [DIR] [once] | control [DIR] [once | resume] | version");
             std::process::exit(2)
         }
     }

@@ -53,9 +53,7 @@ impl Config {
                 _ => return Err(err(format!("upload.conf: unknown key {k}"))),
             }
         }
-        // the token travels in a header: HTTPS only (plain HTTP just for a server on this machine, for tests), no redirects
-        let local = c.url.starts_with("http://127.0.0.1") || c.url.starts_with("http://localhost");
-        if !(c.url.starts_with("https://") || local) || c.url.contains(|ch: char| ch.is_whitespace() || ch == '"' || ch == '\\') {
+        if !valid_url(&c.url) {
             return Err(err("upload.conf: url must be https://... without spaces or quotes"));
         }
         Ok(c)
@@ -152,7 +150,13 @@ fn classify(code: u16, body: &str) -> Outcome {
     }
 }
 
-fn valid_token(t: &str) -> bool {
+/// The token travels in a header: HTTPS only (plain HTTP just for a server on this machine, for tests), no redirects.
+pub(crate) fn valid_url(url: &str) -> bool {
+    let local = url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
+    (url.starts_with("https://") || local) && !url.contains(|ch: char| ch.is_whitespace() || ch == '"' || ch == '\\')
+}
+
+pub(crate) fn valid_token(t: &str) -> bool {
     !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~+/=".contains(&b))
 }
 
@@ -165,30 +169,36 @@ fn curl_config(url: &str, token: &str, body: &Path) -> String {
     )
 }
 
+/// One request, described by a curl config (passed on stdin). Inner error: the server gave no answer.
+pub(crate) fn curl(url: &str, config: &str) -> io::Result<Result<(u16, String), String>> {
+    let proto = if url.starts_with("https://") { "=https" } else { "=http" };
+    let mut child = Command::new("curl")
+        .args(["-q", "-sS", "--proto", proto, "--max-redirs", "0", "--connect-timeout", "20", "--max-time", "120"])
+        .args(["-w", "\n%{http_code}", "-K", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    child.stdin.take().ok_or_else(|| err("curl stdin"))?.write_all(config.as_bytes())?;
+    let out = child.wait_with_output()?;
+    if !out.status.success() {
+        return Ok(Err(format!("curl {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (resp, code) = text.rsplit_once('\n').unwrap_or(("", &text));
+    Ok(Ok((code.trim().parse().unwrap_or(0), resp.to_owned())))
+}
+
 fn send(cfg: &Config, token: &str, body: &[u8]) -> io::Result<Outcome> {
     if !valid_token(token) {
         return Err(err(format!("token file {}: empty or has unexpected characters", cfg.token_file.display())));
     }
     let body_path = std::env::temp_dir().join(format!("cse-upload-{}.ndjson", std::process::id()));
     fs::write(&body_path, body)?;
-    let result = (|| {
-        let proto = if cfg.url.starts_with("https://") { "=https" } else { "=http" };
-        let mut child = Command::new("curl")
-            .args(["-q", "-sS", "--proto", proto, "--max-redirs", "0", "--connect-timeout", "20", "--max-time", "120"])
-            .args(["-w", "\n%{http_code}", "-K", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        child.stdin.take().ok_or_else(|| err("curl stdin"))?.write_all(curl_config(&cfg.url, token, &body_path).as_bytes())?;
-        let out = child.wait_with_output()?;
-        if !out.status.success() {
-            return Ok(Outcome::Retry(format!("curl {}: {}", out.status, String::from_utf8_lossy(&out.stderr).trim())));
-        }
-        let text = String::from_utf8_lossy(&out.stdout);
-        let (resp, code) = text.rsplit_once('\n').unwrap_or(("", &text));
-        Ok(classify(code.trim().parse().unwrap_or(0), resp))
-    })();
+    let result = curl(&cfg.url, &curl_config(&cfg.url, token, &body_path)).map(|answer| match answer {
+        Ok((code, resp)) => classify(code, &resp),
+        Err(why) => Outcome::Retry(why),
+    });
     let _ = fs::remove_file(&body_path);
     result
 }
@@ -237,7 +247,7 @@ fn cycle(dir: &Path, cfg: &Config) -> io::Result<usize> {
 
 /// The OTA updater only restarts the logger service; this one notices that `current` now points elsewhere and exits
 /// so that systemd starts the new binary.
-fn binary_replaced(argv0: &str) -> bool {
+pub(crate) fn binary_replaced(argv0: &str) -> bool {
     match (fs::canonicalize(argv0), std::env::current_exe()) {
         (Ok(now), Ok(me)) => now != me,
         _ => false,
