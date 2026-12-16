@@ -91,6 +91,8 @@ table{border-collapse:collapse;width:100%}
 .btns button{min-width:64px}
 .msg{min-height:20px;font-size:12px}
 .ctl{border:1px solid var(--line-d);padding:10px}
+.notice{padding:6px 9px;margin-bottom:10px;border:1px solid #8A5A00;background:#FFF8E5;color:#5C3D00;font-weight:700}
+.more{font-size:12px;color:var(--blue);text-decoration:underline}
 .ctl td .sub{margin-left:4px}
 .seg{display:inline-flex;margin-right:4px}
 .seg button{min-width:46px;margin-left:-1px}
@@ -114,7 +116,7 @@ table{border-collapse:collapse;width:100%}
 .plot .grid line.mid{stroke:#9AA3AB}
 .plot .grid text,.plot .axis text,.plot .unit{fill:var(--sub);font-size:11.5px}
 .plot .axis .day,.plot .now{font-weight:700;fill:var(--text)}
-.plot .target{fill:var(--red)}
+.plot .target{fill:var(--red);paint-order:stroke;stroke:#FFF;stroke-width:3px}
 .plot .note{fill:#464C53}
 .plot .mark{font-size:15px;font-weight:700}
 .plot .mark[fill="#C2410C"]{fill:#C2410C}

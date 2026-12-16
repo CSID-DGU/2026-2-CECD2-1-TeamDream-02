@@ -1,7 +1,8 @@
 /* 자체 서버 실행 파일. Node 24 (22.13 이상), 외부 패키지 없음.
    Cloudflare Worker 와 같은 dist/server/index.js 를 node:http 와 node:sqlite 로 실행한다.
    환경 변수: RADON_TOKEN, ADMIN_KEY, RADON_DB (SQLite 파일) 필수,
-   BOARD_TOKEN (현장 보드용, 없으면 /api/command 사용 안 함), HOST, PORT                */
+   BOARD_TOKEN (현장 보드용, 없으면 /api/command 사용 안 함), COMMAND_LINK (on 일 때만
+   지시 전달, 기본 off), HOST, PORT                                                    */
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -93,6 +94,8 @@ const DB = {
 const BOARD_TOKEN = (process.env.BOARD_TOKEN || "").trim();
 if (!BOARD_TOKEN) console.log("BOARD_TOKEN 없음: /api/command 사용 안 함");
 const env = { RADON_TOKEN: RADON_TOKEN.trim(), ADMIN_KEY: ADMIN_KEY.trim(), BOARD_TOKEN, DB };
+env.COMMAND_LINK = process.env.COMMAND_LINK === "on" ? "on" : "off";
+console.log("현장 지시 전달(COMMAND_LINK): " + env.COMMAND_LINK);
 const ctx = { waitUntil: (p) => Promise.resolve(p).catch((e) => console.error(e.message)) };
 
 /* ---- 관리자 키 오입력 제한: 주소마다 15분에 10회, 전체 100회 ---- */
@@ -167,8 +170,13 @@ async function handle(req, res) {
 
   const now = Date.now(),
     auth = req.headers.authorization;
-  if (auth && blocked(ip, now))
+  const tries = auth || url.pathname === "/api/login";
+  if (tries && blocked(ip, now))
     return send(429, { "retry-after": "900", "content-type": "application/json" }, Buffer.from("{}"));
+  // 다른 사이트에서 보낸 변경 요청 거부
+  const origin = req.headers.origin;
+  if (origin && !["GET", "HEAD"].includes(req.method) && URL.parse(origin)?.host !== req.headers.host)
+    return send(403, { "content-type": "application/json" }, Buffer.from("{}"));
   let body;
   if (!["GET", "HEAD"].includes(req.method)) {
     const parts = [];
@@ -182,12 +190,13 @@ async function handle(req, res) {
   }
   const headers = { "content-type": req.headers["content-type"] || "" };
   if (auth) headers.authorization = auth;
+  if (req.headers.cookie) headers.cookie = req.headers.cookie;
   const out = await worker.fetch(
     new Request(url, { method: req.method === "HEAD" ? "GET" : req.method, headers, body }),
     env,
     ctx,
   );
-  if (auth && out.status === 401)
+  if (tries && out.status === 401)
     for (const k of [ip, "*"]) fails.set(k, [...count(k, now), now]);
   send(out.status, Object.fromEntries(out.headers), Buffer.from(await out.arrayBuffer()));
 }

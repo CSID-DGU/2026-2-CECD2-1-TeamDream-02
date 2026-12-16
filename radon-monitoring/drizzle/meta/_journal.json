@@ -22,6 +22,13 @@
       "when": 1797423531872,
       "tag": "0002_board",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797423648531,
+      "tag": "0003_session",
+      "breakpoints": true
     }
   ]
 }

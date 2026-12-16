@@ -8,7 +8,11 @@ import {
   decision,
   ack,
   lastAck,
+  account,
+  keep,
+  restore,
 } from "./backend.mjs";
+import bootTimes from "./common_times.json";
 import { observed, forecasted } from "./weather.mjs";
 import { predict, RELIABLE_HOURS, version } from "./predict.mjs";
 
@@ -138,6 +142,11 @@ async function readWeather(now) {
   if (o.status === "fulfilled") Object.assign(next, { obs: o.value, obsAt: now });
   if (f.status === "fulfilled")
     Object.assign(next, { fc: f.value.rows, issued: f.value.issued, fcAt: now });
+  // 실패한 쪽이 있으면 2분 뒤 다시 시도
+  if (o.status !== "fulfilled" || f.status !== "fulfilled") {
+    next.tried = now - 8 * MIN;
+    console.error("weather", o.reason?.message ?? "", f.reason?.message ?? "");
+  }
   weather = next;
 }
 
@@ -195,7 +204,9 @@ async function latest(env, ctx) {
         failure = null;
         if (env.DB)
           ctx.waitUntil(
-            persist(env.DB, d.list).catch((e) => console.error(e.message)),
+            persist(env.DB, d.list)
+              .then(() => keep(env.DB, d))
+              .catch((e) => console.error(e.message)),
           );
       })
       .catch((e) => {
@@ -206,34 +217,51 @@ async function latest(env, ctx) {
       .finally(() => (pending = null));
     await pending;
   }
+  if (!cache && env.DB)
+    cache = await restore(env.DB, Date.now() - SPAN).catch(() => null);
   if (!cache) throw Error(failure || "unavailable");
   return cache;
+}
+
+/* 공용구역 보드: 시계 없이 기록된 구간은 복원한 기동 시각(common_times.json, 오차 주간 5분, 야간 최대 48분)으로 시각을 정한다 */
+let common = [],
+  commonCursor = 0,
+  commonAt = 0;
+async function readCommon(token, now) {
+  if (now - commonAt < 10 * MIN) return common;
+  const rows = await records(token, "board=radon2&event=sample", commonCursor);
+  for (const r of rows) {
+    commonCursor = Math.max(commonCursor, r.id);
+    const boot = bootTimes[r.record.boot_id];
+    const time = Number.isFinite(r.t_ms)
+      ? r.t_ms
+      : boot
+        ? boot + r.record.uptime_s * 1000
+        : null;
+    const { value } = sample(r);
+    if (time && value != null) common.push({ time, value });
+  }
+  common.sort((a, b) => a.time - b.time);
+  commonAt = now;
+  return common;
 }
 
 /* ---- 기간 자료: 하루 단위로 받아 보관한다 ---- */
 const daysKept = new Map();
 async function oneDay(token, day, now) {
   const kept = daysKept.get(day);
-  if (kept && (kept.done || now - kept.at < 60000)) return kept.rows;
   if (kept?.pending) return kept.pending;
-  const load = (async () => {
-    const q = `&event=sample&from_ms=${day}&to_ms=${day + DAY - 1}`;
-    const [a, b] = await Promise.all([
-      records(token, "board=radon" + q),
-      records(token, "board=radon2" + q),
-    ]);
-    const rows = {
-      radon: a.filter((r) => Number.isFinite(r.t_ms)).map(sample),
-      common: b
-        .filter((r) => Number.isFinite(r.t_ms))
-        .map(sample)
-        .map(({ time, value }) => ({ time, value })),
-    };
+  if (kept && (kept.done || now - kept.at < 60000)) return kept.rows;
+  const load = records(
+    token,
+    `board=radon&event=sample&from_ms=${day}&to_ms=${day + DAY - 1}`,
+  ).then((a) => {
+    const rows = a.filter((r) => Number.isFinite(r.t_ms)).map(sample);
     if (daysKept.size > 45) daysKept.delete(daysKept.keys().next().value);
     daysKept.set(day, { at: now, done: now > day + DAY + HOUR, rows });
     return rows;
-  })();
-  daysKept.set(day, { ...kept, pending: load });
+  });
+  daysKept.set(day, { pending: load });
   return load.catch((e) => {
     daysKept.delete(day);
     throw e;
@@ -260,6 +288,10 @@ async function history(env, ctx, url) {
     return json({ error: true, reason: "range" }, 422);
   const { fan } = await latest(env, ctx);
   const token = env.RADON_TOKEN || globalThis.process?.env?.RADON_TOKEN;
+  const end = start + days * DAY;
+  const shared = (await readCommon(token, now)).filter(
+    (r) => r.time >= start && r.time < end,
+  );
   const list = [];
   for (let i = 0; i < days && start + i * DAY <= now; i++)
     list.push(await oneDay(token, start + i * DAY, now));
@@ -270,11 +302,8 @@ async function history(env, ctx, url) {
     if (!buckets.has(k)) buckets.set(k, { r: [], c: [] });
     return buckets.get(k);
   };
-  for (const d of list) {
-    for (const r of d.radon) slot(r.time).r.push(r);
-    for (const r of d.common) slot(r.time).c.push(r.value);
-  }
-  const end = start + days * DAY;
+  for (const d of list) for (const r of d) slot(r.time).r.push(r);
+  for (const r of shared) slot(r.time).c.push(r.value);
   return json({
     start,
     end,
@@ -324,13 +353,13 @@ async function state(env, ctx) {
     console.error("control", e.message);
     return loadControl(null);
   });
-  const key = JSON.stringify([d.now, weather.tried, control]);
+  const old = Date.now() - d.current.time > 30 * MIN;
+  const key = JSON.stringify([d.now, old, weather.tried, control]);
   if (calc.key !== key) {
     let model;
-    const at = d.current.time;
     const radon = d.list.filter((r) => r.value != null);
     try {
-      if (!radon.length || d.now - at > 30 * MIN) throw Error("측정값 수신 지연");
+      if (!radon.length || old) throw Error("측정값 수신 지연");
       model = predict({
         now: d.now,
         radon,
@@ -351,10 +380,22 @@ async function state(env, ctx) {
 }
 
 /* GET /api/command : 현장 보드가 30초 간격 등으로 조회하는 지시값 (Authorization: Bearer BOARD_TOKEN)
+   COMMAND_LINK=on 일 때만 지시를 보낸다. 기본값 off 에서는 항상 fan: null (현장 설비 조작 승인 전).
    fan: true 운전, false 정지, null 지시 없음. id 는 지시 내용이 바뀔 때만 바뀐다.
    자료가 10분 넘게 갱신되지 않았거나 관리자가 운전 방식을 저장한 적이 없으면 null 이다. */
+const linked = (env) => env.COMMAND_LINK === "on";
 async function command(env, ctx) {
   const now = Date.now();
+  if (!linked(env)) {
+    const { settings } = await loadControl(env.DB, now);
+    return json({
+      mode: settings.mode,
+      fan: null,
+      issued_ms: now,
+      valid_until_ms: now + 5 * MIN,
+      id: "link-off",
+    });
+  }
   polled = now;
   const { d, control, model } = await state(env, ctx);
   const { settings, commands } = control;
@@ -393,13 +434,15 @@ export default {
         },
       });
     try {
+      if (["/api/session", "/api/login", "/api/logout"].includes(path))
+        return await account(req, env, url);
       if (path.startsWith("/api/schedules"))
         return await schedules(req, env, url);
       if (path === "/api/control" || path.startsWith("/api/control/"))
         return await control(req, env, url);
       if (path === "/api/command" || path === "/api/command/ack") {
         if (!isBoard(req, env)) return json({}, 401);
-        if (path === "/api/command/ack") return await ack(req, env);
+        if (path === "/api/command/ack") return linked(env) ? await ack(req, env) : json({ ok: true, stored: false });
         if (req.method !== "GET") return json({}, 405);
         return await command(env, ctx);
       }
@@ -410,8 +453,21 @@ export default {
       const since = d.now - SPAN;
       return json({
         ...d,
+        now: Date.now(),
+        fetched: d.now,
         stale: failure || null,
         list: thin(d.list),
+        commonList:
+          d.common.time > since
+            ? thin(
+                (
+                  await readCommon(
+                    env.RADON_TOKEN || globalThis.process?.env?.RADON_TOKEN,
+                    Date.now(),
+                  ).catch(() => common)
+                ).filter((r) => r.time >= since),
+              ).map(({ time, value }) => ({ time, value }))
+            : [],
         fan: d.fan.filter((f) => f.end > d.now - 8 * DAY),
         weather: {
           obs: weather.obs.filter((o) => o.time >= since),
@@ -422,7 +478,9 @@ export default {
         },
         // 작업자명은 공개하지 않는다. 이름은 관리자 키로 /api/schedules 에서만 조회한다.
         control: { ...c.settings, commands: c.commands, entries: c.entries },
-        board: { polled, ack: await lastAck(env.DB) },
+        board: linked(env)
+          ? { link: true, polled, ack: await lastAck(env.DB) }
+          : { link: false },
         reliableHours: RELIABLE_HOURS,
         modelVersion: version,
         model,

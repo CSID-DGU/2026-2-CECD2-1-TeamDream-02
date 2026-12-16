@@ -4,16 +4,75 @@ function respond(body, status = 200) {
     headers: { "Cache-Control": "no-store" },
   });
 }
-const isAdmin = (req, env) =>
-  !!env.ADMIN_KEY &&
-  req.headers.get("Authorization") === "Bearer " + env.ADMIN_KEY;
+/* ---- 관리자: 환경 변수 ADMIN_KEY 하나. 화면은 세션 쿠키, API 는 Bearer 키 ---- */
+const SESSION_MS = 8 * 3600000;
+const hash = async (text) =>
+  [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+const same = async (a, b) => !!a && !!b && (await hash(a)) === (await hash(b));
+const cookieOf = (req) =>
+  req.headers.get("Cookie")?.match(/(?:^|;\s*)radon_session=([0-9a-f]{64})(?:;|$)/)?.[1];
+const cookie = (value, age) =>
+  `radon_session=${value}; Path=/; Max-Age=${age}; HttpOnly; Secure; SameSite=Strict`;
+async function session(req, env) {
+  const token = cookieOf(req);
+  if (!token || !env.DB) return null;
+  return env.DB.prepare(
+    "SELECT * FROM admin_sessions WHERE token_hash=? AND expires_at>?",
+  )
+    .bind(await hash(token), Date.now())
+    .first();
+}
+async function isAdmin(req, env) {
+  if (!env.ADMIN_KEY) return false;
+  const bearer = req.headers.get("Authorization")?.match(/^Bearer (.+)$/)?.[1];
+  return bearer ? same(bearer, env.ADMIN_KEY) : !!(await session(req, env));
+}
+/* GET /api/session, POST /api/login {key}, POST /api/logout */
+export async function account(req, env, url) {
+  const now = Date.now();
+  if (url.pathname === "/api/session" && req.method === "GET") {
+    const s = await session(req, env);
+    return respond({ admin: !!s, expires: s?.expires_at ?? null });
+  }
+  if (req.method !== "POST") return respond({}, 405);
+  let value = "",
+    age = 0;
+  if (url.pathname === "/api/login") {
+    const body = await req.json().catch(() => null);
+    if (typeof body?.key !== "string" || !(await same(body.key.trim(), env.ADMIN_KEY)))
+      return respond({}, 401);
+    value = [...crypto.getRandomValues(new Uint8Array(32))]
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    age = SESSION_MS / 1000;
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM admin_sessions WHERE expires_at<=?").bind(now),
+      env.DB
+        .prepare("INSERT INTO admin_sessions(token_hash,created_at,expires_at) VALUES(?,?,?)")
+        .bind(await hash(value), now, now + SESSION_MS),
+      log(env.DB, "관리자", "로그인"),
+    ]);
+  } else {
+    const token = cookieOf(req);
+    if (token)
+      await env.DB.prepare("DELETE FROM admin_sessions WHERE token_hash=?")
+        .bind(await hash(token))
+        .run();
+  }
+  return Response.json(
+    { admin: !!value, expires: value ? now + SESSION_MS : null },
+    { headers: { "Cache-Control": "no-store", "Set-Cookie": cookie(value, age) } },
+  );
+}
 const log = (db, action, detail) =>
   db
     .prepare("INSERT INTO control_log(time,action,detail) VALUES(?,?,?)")
     .bind(Date.now(), action, detail);
 
 export async function schedules(req, env, url) {
-  if (!isAdmin(req, env)) return respond({}, 401);
+  if (!(await isAdmin(req, env))) return respond({}, 401);
   const db = env.DB,
     method = req.method;
   const match = url.pathname.match(/^\/api\/schedules(?:\/(\d+)(\/toggle)?)?$/);
@@ -182,7 +241,7 @@ const within = (v, lo, hi) => Number.isFinite(v) && v >= lo && v <= hi;
    DELETE /api/control/commands/:id
    GET    /api/control/log                                                     */
 export async function control(req, env, url) {
-  if (!isAdmin(req, env)) return respond({}, 401);
+  if (!(await isAdmin(req, env))) return respond({}, 401);
   const db = env.DB,
     now = Date.now(),
     path = url.pathname.slice("/api/control".length);
@@ -324,3 +383,21 @@ export const lastAck = (db) =>
         .first()
         .catch(() => null)
     : null;
+
+/* 마지막 수신 자료 보관·복원 */
+export const keep = (db, d) =>
+  db
+    .prepare(
+      "INSERT INTO last_data(id,time,json) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET time=excluded.time,json=excluded.json",
+    )
+    .bind(d.now, JSON.stringify({ ...d, list: undefined }))
+    .run();
+export async function restore(db, since) {
+  const [last, rows] = await db.batch([
+    db.prepare("SELECT json FROM last_data WHERE id=1"),
+    db.prepare("SELECT * FROM measurements WHERE time>=? ORDER BY time").bind(since),
+  ]);
+  return last.results[0]
+    ? { ...JSON.parse(last.results[0].json), list: rows.results }
+    : null;
+}

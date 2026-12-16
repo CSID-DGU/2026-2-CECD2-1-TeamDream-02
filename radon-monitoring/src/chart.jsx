@@ -189,7 +189,7 @@ export function RadonChart({
         {b && <Tip c={color.common} k="공용구역" v={fix(b.value) + " Bq/㎥"} />}
         {c && <Tip c={color.hold} k="현재 상태 유지" v={`${fix(c.value)} (${fix(c.lo)}~${fix(c.hi)})`} />}
         {d && <Tip c={color.plan} k={planLabel} v={`${fix(d.value)} (${fix(d.lo)}~${fix(d.hi)})`} />}
-        <Tip k={future ? "송풍기 (계획)" : "송풍기"} v={on ? (on.on ? "운전" : "정지") : "자료 없음"} />
+        <Tip k={future ? "환풍기 (계획)" : "환풍기"} v={on ? (on.on ? "운전" : "정지") : "자료 없음"} />
         {ent && <Tip k="출입 일정" v={hm(ent.start) + "~" + hm(ent.end)} />}
         {future && t > limit && <i>3시간 이후 구간, 참고용</i>}
       </div>
@@ -199,14 +199,9 @@ export function RadonChart({
   return (
     <div className="plot" ref={ref} onPointerMove={move} onPointerDown={move} onPointerLeave={() => setHover(null)}>
       {w > 0 && (
-        <svg width={w} height={height} role="img" aria-label="라돈 농도 측정값과 예측값, 송풍기 운전 구간 그래프">
+        <svg width={w} height={height} role="img" aria-label="라돈 농도 측정값과 예측값, 환풍기 운전 구간 그래프">
           {now && limit < t1 && (
-            <>
-              <rect x={x(limit)} y={top} width={R - x(limit)} height={axisY - 12 - top} fill="#ECEEF0" />
-              <text className="note" x={R - 5} y={top + 14} textAnchor="end">
-                {small ? "참고용" : "참고용 (3시간 이후)"}
-              </text>
-            </>
+            <rect x={x(limit)} y={top} width={R - x(limit)} height={axisY - 12 - top} fill="#ECEEF0" />
           )}
           <g className="grid">
             {Array.from({ length: max / step + 1 }, (_, i) => (
@@ -268,6 +263,11 @@ export function RadonChart({
           })}
           <TimeAxis list={tk} x={x} y={axisY} left={L} right={R} />
           <rect x={L} y={top} width={R - L} height={H} fill="none" stroke="#9AA3AB" />
+          {now && limit < t1 && (
+              <text className="note" x={R - 5} y={top + 14} textAnchor="end">
+                {small ? "참고용" : "참고용 (3시간 이후)"}
+              </text>
+          )}
           {now && (
             <>
               <line x1={x(now)} x2={x(now)} y1={top - 4} y2={axisY - 12} stroke="#1E2124" strokeWidth="1.5" />

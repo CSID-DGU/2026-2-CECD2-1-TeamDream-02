@@ -20,19 +20,16 @@ const pageOf = () => {
 const late = (t, now, min = 15) => t == null || now - t > min * MIN;
 
 /* ---- 서버 호출 ---- */
-async function call(path, key, method = "GET", body) {
+async function call(path, method = "GET", body) {
   const res = await fetch(path, {
     method,
-    headers: {
-      ...(key ? { Authorization: "Bearer " + key } : {}),
-      ...(body ? { "Content-Type": "application/json" } : {}),
-    },
+    headers: body ? { "Content-Type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
     const e = Error(
       {
-        401: "관리자 키가 맞지 않음",
+        401: path === "/api/login" ? "관리자 키가 맞지 않음" : "로그인 만료. 다시 로그인 필요",
         409: "다른 관리자가 먼저 변경함. 다시 조회 필요",
         422: "입력값 범위 확인 필요",
         429: "관리자 키 오입력 횟수 초과. 15분 뒤 다시 입력",
@@ -102,8 +99,7 @@ function Login({ close, done }) {
     e.preventDefault();
     const key = e.currentTarget.elements.key.value.trim();
     try {
-      await call("/api/control", key);
-      done(key);
+      done(await call("/api/login", "POST", { key }));
     } catch (err) {
       set(err.message);
     }
@@ -128,8 +124,12 @@ function Login({ close, done }) {
           <p className="msg err" role="alert">
             {msg}
           </p>
+          <ul className="notes">
+            <li>운전 방식, 지시, 목표값, 출입 일정 변경 시 로그인 필요</li>
+            <li>로그인 8시간 뒤 자동 로그아웃</li>
+          </ul>
           <div className="btns">
-            <button className="pri">확인</button>
+            <button className="pri">로그인</button>
             <button type="button" onClick={() => ref.current.close()}>
               취소
             </button>
@@ -157,7 +157,7 @@ function Summary({ d }) {
         <thead>
           <tr>
             <th>배수펌프실 라돈</th>
-            <th>배기 송풍기</th>
+            <th>환풍기</th>
             <th>1시간 뒤 (현재 상태 유지)</th>
             <th>1시간 뒤 (자동 운전 계획)</th>
             <th>공용구역 라돈</th>
@@ -313,6 +313,7 @@ function Graph({ d, view, setView, fail }) {
           t1={now + view.next * HOUR}
           now={now}
           radon={d.list}
+          common={d.commonList}
           target={d.control.target}
           hold={m.hold?.forecast}
           plan={m.plan?.forecast}
@@ -325,9 +326,11 @@ function Graph({ d, view, setView, fail }) {
       )}
       <ul className="notes">
         {m.error && !past && <li className="err">예측 중단: {m.error}</li>}
-        {!past && <li>예측 범위: 과거 예측 오차와 송풍기 환기량의 불확실성을 합한 범위. 3시간 이후는 정확도가 낮아 참고용</li>}
+        {!past && <li>예측 범위: 과거 예측 오차와 환기량 추정 범위를 합한 값. 3시간 이후는 정확도가 낮아 참고용</li>}
+        {!past && <li>기록된 정지 시간은 최장 약 1시간. 더 긴 정지 구간의 예측은 실측으로 확인되지 않음</li>}
         {!past && late(d.common.time, now, DAY / MIN) && <li>공용구역 라돈: {mdhm(d.common.time)} 이후 미수신. 이전 자료는 과거 일자로 조회</li>}
-        {past && !view.rows.some((r) => r.common != null) && <li>공용구역 라돈: 해당 기간 자료 없음 (시각 미확정 자료 제외)</li>}
+        {past && !view.rows.some((r) => r.common != null) && <li>공용구역 라돈: 해당 기간 자료 없음</li>}
+        {past && view.rows.some((r) => r.common != null) && view.start < Date.UTC(2026, 11, 4) && <li>공용구역 라돈: 장치 시계 미동기 구간은 복원한 시각 (오차 주간 5분, 야간 최대 48분)</li>}
         <li>관리 목표값 148 Bq/㎥: 다중이용시설 실내 라돈 권고기준 준용</li>
       </ul>
     </>
@@ -434,6 +437,7 @@ const RESULT = {
 };
 function Board({ board, now }) {
   const a = board?.ack;
+  if (!board?.link) return <span className="st wait">조작 승인 전, 미연동</span>;
   if (!a) return <span className="st wait">현장 서보 연동 전</span>;
   const live = board.polled && now - board.polled < 5 * MIN;
   return (
@@ -460,38 +464,39 @@ function Control({ d, admin }) {
   const active = c.commands.find((x) => x.start <= now && now < x.end) || c.commands[0];
   const seg = d.fan.at(-1);
   const act = (job) =>
-    admin.need(async (key) => {
+    admin.need(async () => {
       wait(true);
       try {
-        await job(key);
+        await job();
         await admin.reload();
         change(null);
         say({ ok: true, text: "저장 완료 " + hm(Date.now()) });
       } catch (e) {
-        if (e.status === 401) admin.logout();
+        if (e.status === 401) admin.expired();
         say({ text: "저장 실패: " + e.message });
       } finally {
         wait(false);
       }
     });
   const put = (over) =>
-    act((key) => call("/api/control", key, "PUT", { mode: c.mode, ...values, revision: c.revision, ...over }));
+    act(() => call("/api/control", "PUT", { mode: c.mode, ...values, revision: c.revision, ...over }));
   const field = (k, label, unit, props) => (
     <tr>
       <th>
         <label htmlFor={k}>{label}</label>
       </th>
       <td>
-        <input id={k} type="number" required value={values[k]} onChange={(e) => change({ ...values, [k]: e.target.value === "" ? "" : Number(e.target.value) })} {...props} /> {unit}
+        <input id={k} type="number" required onFocus={(e) => e.target.select()} value={values[k]} onChange={(e) => change({ ...values, [k]: e.target.value === "" ? "" : Number(e.target.value) })} {...props} /> {unit}
       </td>
     </tr>
   );
   return (
     <div className="ctl">
+      {!d.board?.link && <p className="notice">현장 설비 조작 승인 전: 화면에서만 동작하며 실제 환풍기는 움직이지 않음</p>}
       <table className="form">
         <tbody>
           <tr>
-            <th>송풍기 상태</th>
+            <th>환풍기 상태</th>
             <td>
               <State on={seg?.on} /> {seg && <span className="sub">{mdhm(seg.start)}부터</span>}
             </td>
@@ -520,7 +525,7 @@ function Control({ d, admin }) {
                   저장
                 </button>
               )}
-              <span className="sub">{c.revision ? "적용 중: " + (c.mode === "auto" ? "자동" : "수동") : "저장 이력 없음"}</span>
+              <span className="sub">{c.revision ? "적용: " + (c.mode === "auto" ? "자동" : "수동") : "미저장"}</span>
             </td>
           </tr>
         </tbody>
@@ -558,7 +563,7 @@ function Control({ d, admin }) {
                       </option>
                     ))}
                   </select>{" "}
-                  <button className="pri" disabled={busy} onClick={() => act((key) => call("/api/control/commands", key, "POST", { state, minutes }))}>
+                  <button className="pri" disabled={busy} onClick={() => act(() => call("/api/control/commands", "POST", { state, minutes }))}>
                     저장
                   </button>
                 </td>
@@ -569,7 +574,7 @@ function Control({ d, admin }) {
                   {active ? (
                     <>
                       {active.on ? "운전" : "정지"}, {mdhm(active.end)}까지{" "}
-                      <button disabled={busy} onClick={() => act((key) => call("/api/control/commands/" + active.id, key, "DELETE"))}>
+                      <button disabled={busy} onClick={() => act(() => call("/api/control/commands/" + active.id, "DELETE"))}>
                         해제
                       </button>
                     </>
@@ -660,8 +665,8 @@ function Control({ d, admin }) {
         {msg?.text}
       </p>
       <ul className="notes">
-        {!d.board?.ack && <li>저장한 지시는 서버에만 기록. 현장 서보 연동 전이므로 송풍기는 작동하지 않음</li>}
         <li>최종 변경: {full(c.updatedAt)}</li>
+        {!admin.on && <li>변경 시 관리자 로그인 필요</li>}
       </ul>
     </div>
   );
@@ -674,27 +679,27 @@ function Entries({ d, admin }) {
     [msg, say] = useState(null),
     [busy, wait] = useState(false);
   useEffect(() => {
-    if (!admin.key) return setNames(null);
-    call("/api/schedules", admin.key)
+    if (!admin.on) return setNames(null);
+    call("/api/schedules")
       .then((r) => setNames(r.schedules))
       .catch((e) => say({ text: e.message }));
-  }, [admin.key]);
+  }, [admin.on]);
   const list = names || d.control.entries;
   const act = (method, item, body) =>
-    admin.need(async (key) => {
+    admin.need(async () => {
       wait(true);
       try {
         let row = item;
         if (item && item.revision == null)
-          row = (await call("/api/schedules", key)).schedules.find((s) => s.id === item.id) || item;
+          row = (await call("/api/schedules")).schedules.find((s) => s.id === item.id) || item;
         const path = row ? `/${row.id}${method === "PATCH" ? "/toggle" : ""}?revision=${row.revision}` : "";
-        const r = await call("/api/schedules" + path, key, method, body);
+        const r = await call("/api/schedules" + path, method, body);
         setNames(r.schedules);
         setEdit(null);
         await admin.reload();
         say({ ok: true, text: "저장 완료 " + hm(Date.now()) });
       } catch (e) {
-        if (e.status === 401) admin.logout();
+        if (e.status === 401) admin.expired();
         say({ text: "저장 실패: " + e.message });
       } finally {
         wait(false);
@@ -715,10 +720,10 @@ function Entries({ d, admin }) {
     act(edit.id ? "PUT" : "POST", edit.id ? edit : null, body);
   }
   const open = (row) =>
-    admin.need(async (key) => {
+    admin.need(async () => {
       let r = row;
       if (row.id && row.name == null)
-        r = (await call("/api/schedules", key)).schedules.find((s) => s.id === row.id) || row;
+        r = (await call("/api/schedules")).schedules.find((s) => s.id === row.id) || row;
       setEdit(r);
       say(null);
     });
@@ -835,26 +840,26 @@ function Runs({ d, limit }) {
   });
   runs.reverse();
   return (
-    <Section title="운전 이력 (최근 8일)" right={<span className="sub">근거: 조작반 배기팬 운전 램프 (램프 1)</span>}>
-      <div className={"scroll" + (limit ? " mid" : " tall")}>
+    <Section title="운전 이력" right={limit ? <a className="more" href="#runs">더 보기</a> : <span className="sub">최근 8일. 근거: 집수정 배기 송풍기 조작반의 배기팬 운전 램프 (램프 1)</span>}>
+      <div className={"scroll" + (limit ? "" : " tall")}>
         <table className="grid center">
           <thead>
             <tr>
-              <th>번호</th>
+              {!limit && <th>번호</th>}
               <th>기동</th>
               <th>정지</th>
               <th>운전 시간</th>
-              <th>이후 정지 시간</th>
+              {!limit && <th>이후 정지 시간</th>}
             </tr>
           </thead>
           <tbody>
-            {runs.map((r, i) => (
+            {(limit ? runs.slice(0, 8) : runs).map((r, i) => (
               <tr key={r.start}>
-                <td>{runs.length - i}</td>
+                {!limit && <td>{runs.length - i}</td>}
                 <td>{mdhm(r.start)}</td>
                 <td>{r.live ? <span className="st on">운전 중</span> : mdhm(r.end)}</td>
                 <td>{span(r.end - r.start)}</td>
-                <td>{r.off ? span(r.off) : "-"}</td>
+                {!limit && <td>{r.off ? span(r.off) : "-"}</td>}
               </tr>
             ))}
           </tbody>
@@ -909,11 +914,11 @@ function DayRuns({ d }) {
 function Changes({ d, admin }) {
   const [rows, set] = useState(null);
   useEffect(() => {
-    if (!admin.key) return set(null);
-    call("/api/control/log", admin.key)
+    if (!admin.on) return set(null);
+    call("/api/control/log")
       .then((r) => set(r.log))
       .catch(() => set([]));
-  }, [admin.key, d.control.revision, d.now]);
+  }, [admin.on, d.control.revision, d.now]);
   return (
     <Section title="변경 이력">
       {rows ? (
@@ -976,7 +981,7 @@ function DataTable({ d }) {
   function csv() {
     const cell = (v, n) => (v == null ? "" : v.toFixed(n));
     const text =
-      "﻿시각(KST),배수펌프실 라돈 4시간 평균(Bq/㎥),공용구역 라돈 4시간 평균(Bq/㎥),온도(℃),습도(%),기압(hPa),송풍기(램프 1)\r\n" +
+      "﻿시각(KST),배수펌프실 라돈 4시간 평균(Bq/㎥),공용구역 라돈 4시간 평균(Bq/㎥),온도(℃),습도(%),기압(hPa),환풍기(램프 1)\r\n" +
       res.rows
         .map((r) =>
           [full(r.time), cell(r.value, 1), cell(r.common, 1), cell(r.temp, 2), cell(r.humidity, 2), cell(r.pressure, 2), fan(r.fan)].join(","),
@@ -1046,7 +1051,7 @@ function DataTable({ d }) {
               <th>온도 ℃</th>
               <th>습도 %</th>
               <th>기압 hPa</th>
-              <th>송풍기</th>
+              <th>환풍기</th>
             </tr>
           </thead>
           <tbody>
@@ -1083,7 +1088,7 @@ function DataTable({ d }) {
 function Devices({ d }) {
   const info = {
     radon: ["라돈 측정 장치", "배수펌프실"],
-    servo: ["송풍기 감지 장치 (광센서 2개, 서보)", "배수펌프실 조작반"],
+    servo: ["환풍기 감지 장치 (광센서 2개, 서보)", "배수펌프실 조작반"],
     radon2: ["라돈 측정 장치 (대조)", "역사 공용구역"],
   };
   return (
@@ -1124,9 +1129,9 @@ function Devices({ d }) {
 }
 function Model({ d }) {
   const rows = [
-    ["방식", "물질수지식 기반 예측. 4시간 평균 측정값에서 시간별 농도를 복원한 뒤 라돈 유입량과 송풍기 환기량으로 이후 농도를 계산"],
-    ["입력", "배수펌프실 라돈, 송풍기 운전 기록, 기상청 관측과 예보"],
-    ["송풍기 환기량", "시간당 약 0.35회 추가 환기 (추정 범위 0.2~0.5)"],
+    ["방식", "물질수지식 기반 예측. 4시간 평균 측정값에서 시간별 농도를 복원한 뒤 라돈 유입량과 환풍기 환기량으로 이후 농도를 계산"],
+    ["입력", "배수펌프실 라돈, 환풍기 운전 기록, 기상청 관측과 예보"],
+    ["환풍기 환기량", "시간당 약 0.35회 추가 환기 (추정 범위 0.2~0.5)"],
     ["운전 계획", "출입 시각에 측정값과 실내 농도가 목표값 이하가 되는 운전 구간 중 운전 시간이 가장 짧은 구간"],
     ["예측 길이", `24시간. ${d.reliableHours}시간 이후는 참고용`],
     ["모델 버전", d.modelVersion],
@@ -1188,12 +1193,12 @@ function App() {
   const [page, go] = useState(pageOf),
     [d, setData] = useState(null),
     [error, setError] = useState(""),
-    [key, setKey] = useState(""),
+    [on, setOn] = useState(false),
     [login, setLogin] = useState(null),
     [view, setView] = useState({ kind: "now", past: 24, next: 12 }),
     [menu, openMenu] = useState(false);
-  const keyRef = useRef("");
-  keyRef.current = key;
+  const onRef = useRef(false);
+  onRef.current = on;
   const reload = useCallback(async () => {
     try {
       setData(await call("/api/data"));
@@ -1203,8 +1208,16 @@ function App() {
     }
   }, []);
   useEffect(() => {
+    const check = () =>
+      call("/api/session")
+        .then((s) => setOn(s.admin))
+        .catch(() => {});
     reload();
-    const id = setInterval(reload, 60000);
+    check();
+    const id = setInterval(() => {
+      reload();
+      check();
+    }, 60000);
     const move = () => {
       go(pageOf());
       openMenu(false);
@@ -1217,13 +1230,13 @@ function App() {
     };
   }, []);
   const admin = {
-    key,
+    on,
     reload,
-    logout: () => setKey(""),
-    need: (job) => (keyRef.current ? job(keyRef.current) : setLogin({ job })),
+    expired: () => setOn(false),
+    need: (job) => (onRef.current ? job() : setLogin({ job })),
   };
   const id = page.id;
-  const delay = d && (d.stale || Date.now() - d.now > 4 * MIN);
+  const delay = d && (d.stale || Date.now() - d.fetched > 4 * MIN);
   return (
     <>
       <header>
@@ -1233,15 +1246,23 @@ function App() {
         </a>
         <div className="user">
           <Clock />
-          {key ? (
+          {on ? (
             <>
-              <span>관리자</span>
-              <button onClick={() => setKey("")}>로그아웃</button>
+              <b>관리자 로그인 중</b>
+              <button
+                onClick={() =>
+                  call("/api/logout", "POST")
+                    .then(() => setOn(false))
+                    .catch((e) => setError("로그아웃 실패: " + e.message))
+                }
+              >
+                로그아웃
+              </button>
             </>
           ) : (
             <>
               <span>조회 사용자</span>
-              <button onClick={() => setLogin({})}>관리자 로그인</button>
+              <button onClick={() => setLogin({})}>로그인</button>
             </>
           )}
         </div>
@@ -1282,7 +1303,7 @@ function App() {
             <div className="right">
               {d && (
                 <span className={"sub" + (delay ? " err" : "")}>
-                  {delay ? "수신 지연, " : ""}자료 시각 {full(d.now)}
+                  {delay ? "수신 지연, " : ""}자료 시각 {full(d.fetched)}
                 </span>
               )}
               <button onClick={reload}>새로 고침</button>
@@ -1302,21 +1323,21 @@ function App() {
                   <Summary d={d} />
                   <div className="split">
                     <div>
-                      <Section title="라돈 농도와 송풍기 운전">
+                      <Section title="라돈 농도와 환풍기 운전">
                         <Graph d={d} view={view} setView={setView} fail={setError} />
                       </Section>
-                      <Section title="기상">
+                      <Section title={view.kind === "past" ? "기상 (현재)" : "기상"}>
                         <Weather d={d} past={view.past ?? 24} next={view.next ?? 12} />
                       </Section>
                     </div>
-                    <Section title="운전 제어">
-                      <Control d={d} admin={admin} />
-                    </Section>
+                    <div>
+                      <Section title="운전 제어">
+                        <Control d={d} admin={admin} />
+                      </Section>
+                      <Runs d={d} limit />
+                    </div>
                   </div>
-                  <div className="half">
-                    <Entries d={d} admin={admin} />
-                    <Runs d={d} limit />
-                  </div>
+                  <Entries d={d} admin={admin} />
                   <DataTable d={d} />
                 </>
               )}
@@ -1333,7 +1354,7 @@ function App() {
               {id === "control" && (
                 <>
                   <div className="split">
-                    <Section title="라돈 농도와 송풍기 운전">
+                    <Section title="라돈 농도와 환풍기 운전">
                       <Graph d={d} view={view} setView={setView} fail={setError} />
                     </Section>
                     <Section title="운전 제어">
@@ -1366,10 +1387,10 @@ function App() {
       {login && (
         <Login
           close={() => setLogin(null)}
-          done={(k) => {
-            setKey(k);
+          done={() => {
+            setOn(true);
             setLogin(null);
-            login.job?.(k);
+            login.job?.();
           }}
         />
       )}

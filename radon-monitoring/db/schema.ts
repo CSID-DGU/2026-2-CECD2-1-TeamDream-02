@@ -15,3 +15,6 @@ export const controlLog=sqliteTable('control_log',{id:integer().primaryKey({auto
 // 현장 보드 연동 (0002): 보드가 받아 간 지시, 보드의 처리 결과
 export const boardCommands=sqliteTable('board_commands',{id:integer().primaryKey({autoIncrement:true}),time:integer().notNull(),mode:text().notNull(),fan:integer(),source:text().notNull()})
 export const boardAcks=sqliteTable('board_acks',{id:integer().primaryKey({autoIncrement:true}),command_id:text().notNull(),result:text().notNull(),lamp1:integer(),lamp2:integer(),at_ms:integer(),received_at:integer().notNull()})
+// 관리자 로그인 (0003): 토큰은 해시로만 저장. 마지막 수신 자료는 수신처 장애와 재시작에 대비해 보관
+export const adminSessions=sqliteTable('admin_sessions',{token_hash:text().primaryKey(),created_at:integer().notNull(),expires_at:integer().notNull()})
+export const lastData=sqliteTable('last_data',{id:integer().primaryKey(),time:integer().notNull(),json:text().notNull()})
