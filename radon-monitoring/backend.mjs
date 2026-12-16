@@ -4,12 +4,16 @@ function respond(body, status = 200) {
     headers: { "Cache-Control": "no-store" },
   });
 }
-async function schedules(req, env, url) {
-  if (
-    !env.ADMIN_KEY ||
-    req.headers.get("Authorization") !== "Bearer " + env.ADMIN_KEY
-  )
-    return respond({}, 401);
+const isAdmin = (req, env) =>
+  !!env.ADMIN_KEY &&
+  req.headers.get("Authorization") === "Bearer " + env.ADMIN_KEY;
+const log = (db, action, detail) =>
+  db
+    .prepare("INSERT INTO control_log(time,action,detail) VALUES(?,?,?)")
+    .bind(Date.now(), action, detail);
+
+export async function schedules(req, env, url) {
+  if (!isAdmin(req, env)) return respond({}, 401);
   const db = env.DB,
     method = req.method;
   const match = url.pathname.match(/^\/api\/schedules(?:\/(\d+)(\/toggle)?)?$/);
@@ -70,7 +74,11 @@ async function schedules(req, env, url) {
       .prepare("DELETE FROM work_schedules WHERE id=? AND revision=?")
       .bind(id, rev);
   else if (method !== "GET" || match[1]) return respond({}, 405);
-  if (stmt && !(await stmt.run()).meta.changes) return respond({}, 409);
+  if (stmt) {
+    if (!(await stmt.run()).meta.changes) return respond({}, 409);
+    const word = { POST: "등록", PUT: "수정", PATCH: "사용 변경", DELETE: "삭제" };
+    await log(db, "출입 일정", word[method] + (id ? " (번호 " + id + ")" : "")).run();
+  }
   const rows = await db
     .prepare("SELECT * FROM work_schedules ORDER BY start,id")
     .all();
@@ -83,72 +91,11 @@ async function schedules(req, env, url) {
   });
 }
 
-function infer(rows, current, now) {
-  const grid = 300000,
-    end = (Math.floor((current.time + 60000) / grid) - 1) * grid;
-  const threshold =
-    current.value > 0 && !current.partial ? (current.value * 3) / 10 : null;
-  const result = { auto: false, threshold, status: "waiting" };
-  if (
-    !threshold ||
-    !current.time ||
-    now - current.time > 600000 ||
-    now < current.time
-  )
-    return result;
-  const buckets = Array.from({ length: 49 }, () => []);
-  for (const row of rows || []) {
-    const i = 48 + Math.floor((row.time - end) / grid);
-    if (i >= 0 && i <= 48 && !row.partial && row.time <= current.time)
-      buckets[i].push(row);
-  }
-  const data = [];
-  for (const key of ["value", "temp", "humidity", "pressure"]) {
-    const col = buckets.map((b) => {
-      const a = b.map((r) => r[key]).filter(Number.isFinite);
-      return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
-    });
-    for (let i = 0; i < 49; i++)
-      if (col[i] === null) {
-        if (!i || i === 48 || col[i + 1] === null) return result;
-        col[i] = (col[i - 1] + col[i + 1]) / 2;
-      }
-    data.push(col);
-  }
-  const y = data[0].map(Math.log1p),
-    last = y.slice(-12),
-    avg = last.reduce((a, b) => a + b, 0) / 12;
-  const angle = (2 * Math.PI * ((Math.floor(end / 3600000) + 9) % 24)) / 24;
-  const x = [
-    ...data.map((c) => c[48]),
-    ...[1, 2, 3, 6, 12, 24, 48].map((i) => y[48 - i]),
-    (y[48] - y[42]) / 6,
-    (y[48] - y[36]) / 12,
-    Math.sqrt(last.reduce((a, b) => a + (b - avg) ** 2, 0) / 11),
-    Math.sin(angle),
-    Math.cos(angle),
-    data[3][48] - data[3][42],
-  ];
-  if (!x.every(Number.isFinite)) return result;
-  let score = model.base;
-  for (const tree of model.trees) {
-    let n = tree[0];
-    while (n.length > 1) n = tree[x[n[0]] <= n[1] ? n[2] : n[3]];
-    score += n[0];
-  }
-  const predicted = Math.expm1(score);
-  return {
-    ...result,
-    predicted,
-    target: end + 3600000,
-    status: predicted >= threshold ? "simulation" : "below",
-  };
-}
-async function persist(db, d) {
+export async function persist(db, list) {
   const max =
     (await db.prepare("SELECT max(id) AS id FROM measurements").first()).id ??
     0;
-  const rows = d.list.filter((r) => r.id > max).sort((a, b) => a.id - b.id);
+  const rows = list.filter((r) => r.id > max).sort((a, b) => a.id - b.id);
   const queries = [];
   for (let i = 0; i < rows.length; i += 14) {
     const group = rows.slice(i, i + 14);
@@ -171,15 +118,209 @@ async function persist(db, d) {
         ),
     );
   }
-  const v = d.ventilation;
-  if (v.predicted != null)
-    queries.push(
-      db
-        .prepare(
-          "INSERT OR IGNORE INTO forecasts(time,predicted,threshold,status) VALUES(?,?,?,?)",
-        )
-        .bind(d.current.time, v.predicted, v.threshold, v.status),
-    );
   for (let i = 0; i < queries.length; i += 40)
     await db.batch(queries.slice(i, i + 40));
 }
+
+/* ---- 운전 제어: 설정, 수동 지시, 변경 이력 ---- */
+export const defaults = {
+  mode: "auto",
+  target: 148,
+  minRun: 60,
+  minOff: 60,
+  revision: 0,
+  updatedAt: null,
+};
+
+export async function loadControl(db, now) {
+  if (!db) return { settings: defaults, commands: [], entries: [] };
+  const [set, cmd, sched] = await db.batch([
+    db.prepare("SELECT * FROM control_settings WHERE id=1"),
+    db
+      .prepare(
+        "SELECT * FROM control_commands WHERE cancelled_at IS NULL AND end>? ORDER BY start,id",
+      )
+      .bind(now),
+    db.prepare(
+      "SELECT id,start,end,days,enabled FROM work_schedules ORDER BY start,id",
+    ),
+  ]);
+  const s = set.results[0];
+  return {
+    settings: s
+      ? {
+          mode: s.mode,
+          target: s.target,
+          minRun: s.min_run,
+          minOff: s.min_off,
+          revision: s.revision,
+          updatedAt: s.updated_at,
+        }
+      : defaults,
+    commands: cmd.results.map((c) => ({
+      id: c.id,
+      on: c.state === "on",
+      start: c.start,
+      end: c.end,
+      createdAt: c.created_at,
+    })),
+    entries: sched.results.map((r) => ({
+      id: r.id,
+      start: r.start,
+      end: r.end,
+      days: JSON.parse(r.days),
+      enabled: !!r.enabled,
+    })),
+  };
+}
+
+const modeWord = { auto: "자동", manual: "수동" };
+const within = (v, lo, hi) => Number.isFinite(v) && v >= lo && v <= hi;
+
+/* PUT    /api/control              {mode,target,minRun,minOff,revision}
+   POST   /api/control/commands     {state:"on"|"off", minutes}   -> 수동 방식으로 전환
+   DELETE /api/control/commands/:id
+   GET    /api/control/log                                                     */
+export async function control(req, env, url) {
+  if (!isAdmin(req, env)) return respond({}, 401);
+  const db = env.DB,
+    now = Date.now(),
+    path = url.pathname.slice("/api/control".length);
+  const body = ["PUT", "POST"].includes(req.method)
+    ? await req.json().catch(() => null)
+    : null;
+  const { settings } = await loadControl(db, now);
+  const store = (s) =>
+    db
+      .prepare(
+        "INSERT INTO control_settings(id,mode,target,min_run,min_off,revision,updated_at) VALUES(1,?,?,?,?,?,?) " +
+          "ON CONFLICT(id) DO UPDATE SET mode=excluded.mode,target=excluded.target,min_run=excluded.min_run," +
+          "min_off=excluded.min_off,revision=excluded.revision,updated_at=excluded.updated_at WHERE control_settings.revision=excluded.revision-1",
+      )
+      .bind(s.mode, s.target, s.minRun, s.minOff, settings.revision + 1, now);
+
+  if (req.method === "GET" && path === "") return respond({ ok: true });
+  if (req.method === "GET" && path === "/log") {
+    const rows = await db
+      .prepare("SELECT * FROM control_log ORDER BY id DESC LIMIT 100")
+      .all();
+    return respond({ log: rows.results });
+  }
+  if (req.method === "PUT" && path === "") {
+    if (
+      !body ||
+      !(body.mode in modeWord) ||
+      !within(body.target, 20, 1000) ||
+      !Number.isInteger(body.minRun) ||
+      !within(body.minRun, 10, 720) ||
+      !Number.isInteger(body.minOff) ||
+      !within(body.minOff, 10, 720)
+    )
+      return respond({}, 422);
+    if (body.revision !== settings.revision) return respond({}, 409);
+    const done = await store(body).run();
+    if (!done.meta.changes) return respond({}, 409);
+    await log(
+      db,
+      "운전 설정",
+      `${modeWord[body.mode]}, 목표값 ${body.target} Bq/㎥, 최소 운전 ${body.minRun}분, 최소 정지 ${body.minOff}분`,
+    ).run();
+    return respond({ ok: true });
+  }
+  if (req.method === "POST" && path === "/commands") {
+    if (
+      !body ||
+      !["on", "off"].includes(body.state) ||
+      !Number.isInteger(body.minutes) ||
+      !within(body.minutes, 10, 1440)
+    )
+      return respond({}, 422);
+    const end = now + body.minutes * 60000;
+    // 새 지시가 앞선 지시를 대신한다.
+    await db.batch([
+      db
+        .prepare(
+          "UPDATE control_commands SET cancelled_at=? WHERE cancelled_at IS NULL AND end>?",
+        )
+        .bind(now, now),
+      db
+        .prepare(
+          "INSERT INTO control_commands(state,start,end,created_at) VALUES(?,?,?,?)",
+        )
+        .bind(body.state, now, end, now),
+      store({ ...settings, mode: "manual" }),
+      log(
+        db,
+        "수동 지시",
+        `${body.state === "on" ? "운전" : "정지"} ${body.minutes}분`,
+      ),
+    ]);
+    return respond({ ok: true });
+  }
+  const m = path.match(/^\/commands\/(\d+)$/);
+  if (req.method === "DELETE" && m) {
+    const done = await db
+      .prepare(
+        "UPDATE control_commands SET cancelled_at=? WHERE id=? AND cancelled_at IS NULL",
+      )
+      .bind(now, Number(m[1]))
+      .run();
+    if (!done.meta.changes) return respond({}, 409);
+    await log(db, "수동 지시", `해제 (번호 ${m[1]})`).run();
+    return respond({ ok: true });
+  }
+  return respond({}, 404);
+}
+
+/* ---- 현장 보드 연동 ---- */
+export const isBoard = (req, env) =>
+  !!env.BOARD_TOKEN &&
+  req.headers.get("Authorization") === "Bearer " + env.BOARD_TOKEN;
+
+/* 같은 지시가 이어지면 같은 번호, 내용이 바뀌면 새 번호 */
+export async function decision(db, now, mode, fan, source) {
+  const last = await db
+    .prepare("SELECT * FROM board_commands ORDER BY id DESC LIMIT 1")
+    .first();
+  const value = fan == null ? null : +fan;
+  if (last && last.mode === mode && last.fan === value && last.source === source)
+    return "c" + last.id;
+  const done = await db
+    .prepare("INSERT INTO board_commands(time,mode,fan,source) VALUES(?,?,?,?)")
+    .bind(now, mode, value, source)
+    .run();
+  return "c" + done.meta.last_row_id;
+}
+
+const results = ["pressed", "already", "dry_run", "refused", "failed"];
+export async function ack(req, env) {
+  if (req.method !== "POST") return respond({}, 405);
+  const b = await req.json().catch(() => null);
+  const lamp = (v) => v === null || typeof v === "boolean";
+  if (
+    !b ||
+    typeof b.id !== "string" ||
+    !b.id ||
+    b.id.length > 40 ||
+    !results.includes(b.result) ||
+    !Array.isArray(b.lamp) ||
+    b.lamp.length !== 2 ||
+    !b.lamp.every(lamp) ||
+    !Number.isFinite(b.at_ms)
+  )
+    return respond({}, 422);
+  const bit = (v) => (v === null ? null : +v);
+  await env.DB.prepare(
+    "INSERT INTO board_acks(command_id,result,lamp1,lamp2,at_ms,received_at) VALUES(?,?,?,?,?,?)",
+  )
+    .bind(b.id, b.result, bit(b.lamp[0]), bit(b.lamp[1]), Math.round(b.at_ms), Date.now())
+    .run();
+  return respond({ ok: true });
+}
+export const lastAck = (db) =>
+  db
+    ? db
+        .prepare("SELECT * FROM board_acks ORDER BY id DESC LIMIT 1")
+        .first()
+        .catch(() => null)
+    : null;

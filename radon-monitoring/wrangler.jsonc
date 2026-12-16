@@ -2,5 +2,6 @@
   "name": "radon-monitoring",
   "main": "dist/server/index.js",
   "compatibility_date": "2025-06-01",
-  "d1_databases": [{"binding":"DB","database_name":"radon-local","database_id":"00000000-0000-0000-0000-000000000000"}]
+  "assets": {"directory": "dist/public"},
+  "d1_databases": [{"binding":"DB","database_name":"radon-local","migrations_dir":"drizzle","database_id":"00000000-0000-0000-0000-000000000000"}]
 }

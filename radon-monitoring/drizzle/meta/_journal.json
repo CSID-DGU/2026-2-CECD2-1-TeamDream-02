@@ -8,6 +8,20 @@
       "when": 1797310577144,
       "tag": "0000_reflective_goblin_queen",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797423081484,
+      "tag": "0001_control",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797423531872,
+      "tag": "0002_board",
+      "breakpoints": true
     }
   ]
 }
