@@ -516,17 +516,9 @@ function Graph({ d, view, setView, fail }) {
       <ul className="notes">
         {m.error && !past && <li className="err">예측 중단: {m.error}</li>}
         {!past && (
-          <li>
-            예측 범위: 과거 예측 오차와 환기량 추정 범위를 합한 값. 3시간 이후는
-            정확도가 낮아 참고용
-          </li>
+          <li>예측 범위: 과거 예측 오차와 환기량 추정 범위를 합한 값</li>
         )}
-        {!past && (
-          <li>
-            기록된 정지 시간은 최장 약 1시간. 더 긴 정지 구간의 예측은 실측으로
-            확인되지 않음
-          </li>
-        )}
+
         {!past && late(d.common.time, now, DAY / MIN) && (
           <li>
             공용 구역 라돈: {mdhm(d.common.time)} 이후 미수신. 이전 자료는 과거
@@ -618,7 +610,6 @@ function Weather({ d, past = 24, next = 12, table = true }) {
           {next12.length > 0 &&
             ` / 예보: 기상청 단기예보 ${mdhm(w.issued)} 발표, 서울 중구 격자 (60, 127)`}
         </li>
-        <li>기상 자료는 참고용이며 라돈 예측에는 사용하지 않음</li>
       </ul>
     </>
   );
@@ -671,8 +662,7 @@ const RESULT = {
 };
 function Board({ board, now }) {
   const a = board?.ack;
-  if (!board?.link)
-    return <span className="st wait">조작 승인 전, 미연동</span>;
+  if (!board?.link) return <span className="st wait">연동 대기</span>;
   if (!a) return <span className="st wait">현장 서보 연동 전</span>;
   const live = board.polled && now - board.polled < 5 * MIN;
   return (
@@ -785,10 +775,7 @@ function Control({ d, admin }) {
   return (
     <div className="ctl">
       {!d.board?.link && (
-        <p className="notice">
-          현장 설비 조작 승인 전: 화면에서만 동작하며 실제 환풍기는 움직이지
-          않음
-        </p>
+        <p className="notice">화면 전용: 실제 환풍기는 움직이지 않음</p>
       )}
       <table className="form">
         <tbody>
@@ -1690,10 +1677,7 @@ function Model({ d }) {
           : ""),
     ],
     ["입력", "배수펌프실 라돈, 환풍기 운전 기록, 이후 운전 계획"],
-    [
-      "기상 자료",
-      "참고용 표시. 기온, 기압, 습도를 입력에 더한 시험에서 정확도가 나아지지 않아 예측에는 사용하지 않음",
-    ],
+
     [
       "환풍기 환기량",
       `시간당 약 ${fix(info.fan[0], 2)}회 추가 환기 (추정 범위 ${info.fan[1]}~${info.fan[2]})`,
@@ -1702,7 +1686,7 @@ function Model({ d }) {
       "운전 계획",
       "출입 중 측정값과 실내 농도의 예측이 목표값에서 목표 여유를 뺀 값 이하가 되도록 하면서 운전 시간이 짧은 구간을 탐색",
     ],
-    ["예측 길이", `24시간. ${d.reliableHours}시간 이후는 참고용`],
+    ["예측 길이", "24시간"],
     ["모델 버전", info.version],
   ];
   return (

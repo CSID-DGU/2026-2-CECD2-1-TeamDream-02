@@ -250,7 +250,6 @@ export function RadonChart({
           v={on ? (on.on ? "운전" : "정지") : "자료 없음"}
         />
         {ent && <Tip k="출입 일정" v={hm(ent.start) + "~" + hm(ent.end)} />}
-        {future && t > limit && <i>3시간 이후 구간, 참고용</i>}
       </div>
     );
   }
