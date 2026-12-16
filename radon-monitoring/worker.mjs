@@ -397,21 +397,19 @@ async function command(env, ctx) {
     });
   }
   polled = now;
-  const { d, control, model } = await state(env, ctx);
-  const { settings, commands } = control;
+  // 수동 지시는 측정 자료 수신과 무관하게 전달하고, 자동은 자료가 없으면 null 로 답한다.
+  const { settings, commands } = await loadControl(env.DB, now);
   let fan = null,
     source = "none",
     until = Infinity;
   const c = commands.find((x) => x.start <= now && now < x.end);
   if (c) [fan, source, until] = [c.on, "manual-" + c.id, c.end];
-  else if (
-    settings.mode === "auto" &&
-    settings.revision > 0 &&
-    !model.error &&
-    now - d.current.time < 10 * MIN
-  ) {
-    const f = model.plan.fan.find((x) => x.start <= now && now < x.end);
-    if (f) [fan, source, until] = [f.on, "plan", f.end];
+  else if (settings.mode === "auto" && settings.revision > 0) {
+    const s = await state(env, ctx).catch(() => null);
+    if (s && !s.model.error && now - s.d.current.time < 10 * MIN) {
+      const f = s.model.plan.fan.find((x) => x.start <= now && now < x.end);
+      if (f) [fan, source, until] = [f.on, "plan", f.end];
+    }
   }
   return json({
     mode: settings.mode,

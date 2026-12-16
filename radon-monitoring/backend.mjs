@@ -279,6 +279,14 @@ export async function control(req, env, url) {
     if (body.revision !== settings.revision) return respond({}, 409);
     const done = await store(body).run();
     if (!done.meta.changes) return respond({}, 409);
+    // 자동으로 바꾸면 남아 있는 수동 지시를 해제한다.
+    if (body.mode === "auto")
+      await db
+        .prepare(
+          "UPDATE control_commands SET cancelled_at=? WHERE cancelled_at IS NULL AND end>?",
+        )
+        .bind(now, now)
+        .run();
     await log(
       db,
       "운전 설정",

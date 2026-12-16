@@ -69,13 +69,16 @@ export function TimeAxis({ list, x, y, left, right }) {
     <g className="axis">
       {list.map((t) => {
         const midnight = (t + KST) % (24 * HOUR) === 0;
-        const px = x(t);
+        const px = x(t),
+          a = px - left,
+          z = right - px;
+        if ((z > 3 && z < 17) || (a > 3 && a < 17 && left < 60)) return null;
         return (
           <text
             key={t}
             x={px}
             y={y}
-            textAnchor={px < left + 12 ? "start" : px > right - 14 ? "end" : "middle"}
+            textAnchor={z <= 3 ? "end" : "middle"}
             className={midnight ? "day" : ""}
           >
             {midnight ? md(t) : hm(t)}
@@ -189,7 +192,7 @@ export function RadonChart({
         {b && <Tip c={color.common} k="공용구역" v={fix(b.value) + " Bq/㎥"} />}
         {c && <Tip c={color.hold} k="현재 상태 유지" v={`${fix(c.value)} (${fix(c.lo)}~${fix(c.hi)})`} />}
         {d && <Tip c={color.plan} k={planLabel} v={`${fix(d.value)} (${fix(d.lo)}~${fix(d.hi)})`} />}
-        <Tip k={future ? "환풍기 (계획)" : "환풍기"} v={on ? (on.on ? "운전" : "정지") : "자료 없음"} />
+        <Tip k={future ? "환풍기 (②)" : "환풍기"} v={on ? (on.on ? "운전" : "정지") : "자료 없음"} />
         {ent && <Tip k="출입 일정" v={hm(ent.start) + "~" + hm(ent.end)} />}
         {future && t > limit && <i>3시간 이후 구간, 참고용</i>}
       </div>
@@ -217,18 +220,18 @@ export function RadonChart({
             ))}
           </g>
           <text className="unit" x={L} y={12}>
-            Bq/㎥
+            Bq/㎥, 4시간 평균
           </text>
           <path d={band(f1, x, y)} fill={color.hold} opacity=".10" />
           <path d={band(f2, x, y)} fill={color.plan} opacity=".14" />
           <line x1={L} x2={R} y1={y(target)} y2={y(target)} stroke={color.target} strokeWidth="1" />
-          <text className="target" x={L + 5} y={y(target) - 4}>
-            관리 목표값 {target}
-          </text>
           <path d={line(r2, x, y)} fill="none" stroke={color.common} strokeWidth="1.5" />
           <path d={line(r1, x, y)} fill="none" stroke={color.radon} strokeWidth="2" />
           {lines(f1, color.hold)}
           {lines(f2, color.plan)}
+          <text className="target" x={L + 5} y={y(target) - 4}>
+            관리 목표값 {target}
+          </text>
           {[[f1, "①", color.hold, 1], [f2, "②", color.plan, 2]].map(([l, s, c, n]) => {
             const e = end(l),
               other = end(n === 1 ? f2 : f1);

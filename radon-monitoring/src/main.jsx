@@ -25,6 +25,8 @@ async function call(path, method = "GET", body) {
     method,
     headers: body ? { "Content-Type": "application/json" } : {},
     body: body ? JSON.stringify(body) : undefined,
+  }).catch(() => {
+    throw Error("서버에 연결할 수 없음. 잠시 뒤 새로 고침");
   });
   if (!res.ok) {
     const e = Error(
@@ -61,11 +63,11 @@ const State = ({ on }) =>
   );
 const Legend = ({ items }) => (
   <ul className="legend">
-    {items.map(([kind, c, text]) => (
+    {items.map(([kind, c, text, edge]) => (
       <li key={text}>
         <svg width="22" height="10" aria-hidden="true">
           {kind === "box" ? (
-            <rect x="4.5" y=".5" width="14" height="9" fill={c} stroke={c === "#FFFFFF" ? "#9AA3AB" : c} />
+            <rect x="4.5" y=".5" width="14" height="9" fill={c} stroke={edge || (c === "#FFFFFF" ? "#9AA3AB" : c)} />
           ) : kind === "band" ? (
             <rect x="0" y="0" width="22" height="10" fill={c} opacity=".18" />
           ) : (
@@ -141,63 +143,110 @@ function Login({ close, done }) {
 }
 
 /* ---- 현황 요약 ---- */
+const planName = (d) =>
+  d.control.mode === "auto"
+    ? "자동 운전 계획"
+    : d.control.commands.length
+      ? "수동 지시 반영"
+      : "자동 운전 계획 (미적용)";
+const ahead = (rows, h, now) =>
+  rows?.find((r) => r.time >= now + h * HOUR - 5 * MIN);
+const range = (r) => (r ? `예측 범위 ${fix(r.lo)}~${fix(r.hi)}` : "예측 불가");
 function Summary({ d }) {
   const now = d.now,
     c = d.current,
-    target = d.control.target,
-    seg = d.fan.at(-1);
-  const at = (rows, h) => rows?.find((r) => r.time >= now + h * HOUR - MIN);
-  const h1 = at(d.model.hold?.forecast, 1),
-    p1 = at(d.model.plan?.forecast, 1);
-  const o = d.weather.obs.at(-1);
-  const over = c.value != null && c.value > target;
+    seg = d.fan.at(-1),
+    o = d.weather.obs.at(-1);
+  const old = late(c.time, now),
+    fanOld = late(d.servoTime, now),
+    comOld = late(d.common.time, now);
+  const over = c.value > d.control.target;
+  const h1 = ahead(d.model.hold?.forecast, 1, now),
+    p1 = ahead(d.model.plan?.forecast, 1, now);
+  const cells = [
+    [
+      "배수펌프실 라돈",
+      <>
+        <strong className={old ? "old" : over ? "over" : ""}>{fix(c.value)}</strong> Bq/㎥
+      </>,
+      old ? "수신 지연, 최종 " + mdhm(c.time) : over ? "목표값 초과, 4시간 평균" : "목표값 이하, 4시간 평균",
+      old,
+    ],
+    [
+      "환풍기",
+      <strong className={fanOld ? "old" : ""}>{!seg || fanOld ? "확인 불가" : seg.on ? "운전" : "정지"}</strong>,
+      !seg
+        ? "자료 없음"
+        : fanOld
+          ? `수신 지연, 최종 ${mdhm(d.servoTime)} ${seg.on ? "운전" : "정지"}`
+          : `램프 1 ${seg.on ? "점등" : "소등"}, ${mdhm(seg.start)}부터`,
+      fanOld,
+    ],
+    ["1시간 뒤 ① 현재 상태 유지", <><strong>{fix(h1?.value)}</strong> Bq/㎥</>, range(h1)],
+    [`1시간 뒤 ② ${planName(d)}`, <><strong>{fix(p1?.value)}</strong> Bq/㎥</>, range(p1)],
+    [
+      "공용구역 라돈",
+      <><strong>{comOld ? "-" : fix(d.common.value)}</strong> Bq/㎥</>,
+      comOld ? "미수신, 최종 " + mdhm(d.common.time) : "4시간 평균",
+    ],
+    [
+      "배수펌프실 온·습도",
+      <><strong className={old ? "old" : ""}>{fix(c.temp, 1)}</strong> ℃ <strong className={old ? "old" : ""}>{fix(c.humidity)}</strong> %</>,
+      `기압 ${fix(c.pressure, 1)} hPa`,
+    ],
+    [
+      "외기 (서울 관측소)",
+      <><strong>{fix(o?.temp, 1)}</strong> ℃ <strong>{fix(o?.humidity)}</strong> %</>,
+      o ? `${hm(o.time)} 관측, 강수 ${fix(o.rain, 1)} ㎜` : "관측 자료 없음",
+    ],
+  ];
+  return (
+    <dl className="summary">
+      {cells.map(([k, v, s, bad]) => (
+        <div key={k}>
+          <dt>{k}</dt>
+          <dd>
+            {v}
+            <small className={bad ? "err" : ""}>{s}</small>
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+function Ahead({ d }) {
+  const rows = [
+    ["① 현재 상태 유지", d.model.hold?.forecast],
+    ["② " + planName(d), d.model.plan?.forecast],
+  ];
+  if (d.model.error) return null;
   return (
     <div className="scroll">
-      <table className="grid summary">
+      <table className="grid center ahead">
         <thead>
           <tr>
-            <th>배수펌프실 라돈</th>
-            <th>환풍기</th>
-            <th>1시간 뒤 (현재 상태 유지)</th>
-            <th>1시간 뒤 (자동 운전 계획)</th>
-            <th>공용구역 라돈</th>
-            <th>배수펌프실 온·습도</th>
-            <th>외기 (서울 108)</th>
+            <th>예측 (Bq/㎥)</th>
+            {rows.map(([k]) => (
+              <th key={k}>{k}</th>
+            ))}
           </tr>
         </thead>
         <tbody>
-          <tr>
-            <td>
-              <strong className={over ? "over" : ""}>{fix(c.value)}</strong> Bq/㎥
-              <small>
-                {late(c.time, now) ? "수신 지연, 최종 " + mdhm(c.time) : `${over ? "목표값 초과" : "목표값 이하"}, 4시간 평균`}
-              </small>
-            </td>
-            <td>
-              <strong>{seg ? (seg.on ? "운전" : "정지") : "-"}</strong>
-              <small>{seg ? `램프 1 ${seg.on ? "점등" : "소등"}, ${mdhm(seg.start)}부터` : "자료 없음"}</small>
-            </td>
-            <td>
-              <strong>{fix(h1?.value)}</strong> Bq/㎥
-              <small>{h1 ? `예측 범위 ${fix(h1.lo)}~${fix(h1.hi)}` : "예측 불가"}</small>
-            </td>
-            <td>
-              <strong>{fix(p1?.value)}</strong> Bq/㎥
-              <small>{p1 ? `예측 범위 ${fix(p1.lo)}~${fix(p1.hi)}` : "예측 불가"}</small>
-            </td>
-            <td>
-              <strong>{late(d.common.time, now) ? "-" : fix(d.common.value)}</strong> Bq/㎥
-              <small>{late(d.common.time, now) ? "미수신, 최종 " + mdhm(d.common.time) : "4시간 평균"}</small>
-            </td>
-            <td>
-              <strong>{fix(c.temp, 1)}</strong> ℃ <strong>{fix(c.humidity)}</strong> %
-              <small>기압 {fix(c.pressure, 1)} hPa</small>
-            </td>
-            <td>
-              <strong>{fix(o?.temp, 1)}</strong> ℃ <strong>{fix(o?.humidity)}</strong> %
-              <small>{o ? `${hm(o.time)} 관측, 강수 ${fix(o.rain, 1)} ㎜` : "관측 자료 없음"}</small>
-            </td>
-          </tr>
+          {[1, 2, 3].map((h) => (
+            <tr key={h}>
+              <th>
+                {h}시간 뒤 ({hm(d.now + h * HOUR)})
+              </th>
+              {rows.map(([k, list]) => {
+                const r = ahead(list, h, d.now);
+                return (
+                  <td key={k}>
+                    <b className={r?.value > d.control.target ? "over" : ""}>{fix(r?.value)}</b> {r && `(${fix(r.lo)}~${fix(r.hi)})`}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
         </tbody>
       </table>
     </div>
@@ -225,7 +274,8 @@ function Graph({ d, view, setView, fail }) {
   }
   const pick = (k) => (e) => set({ ...form, [k]: k === "date" || k === "kind" ? e.target.value : Number(e.target.value) });
   const past = view.kind === "past";
-  const m = d.model;
+  const m = d.model,
+    label = planName(d);
   return (
     <>
       <form className="cond" onSubmit={submit}>
@@ -285,13 +335,13 @@ function Graph({ d, view, setView, fail }) {
       </form>
       <Legend
         items={[
-          ["line", color.radon, "배수펌프실 (측정, 4시간 평균)"],
-          ["line", color.common, "공용구역 (측정)"],
+          ["line", color.radon, "배수펌프실 측정"],
+          ["line", color.common, "공용구역 측정"],
           ...(past
             ? []
             : [
-                ["dash", color.hold, "① 현재 운전 상태 유지 (예측)"],
-                ["line", color.plan, "② 자동 운전 계획 (예측)"],
+                ["dash", color.hold, "① 현재 운전 상태 유지 예측"],
+                ["line", color.plan, `② ${label} 예측`],
                 ["band", "#464C53", "예측 범위"],
               ]),
           ["box", color.on, "운전"],
@@ -322,8 +372,10 @@ function Graph({ d, view, setView, fail }) {
           planFan={m.plan?.fan}
           entries={m.windows}
           reliable={d.reliableHours}
+          planLabel={label}
         />
       )}
+      {!past && <Ahead d={d} />}
       <ul className="notes">
         {m.error && !past && <li className="err">예측 중단: {m.error}</li>}
         {!past && <li>예측 범위: 과거 예측 오차와 환기량 추정 범위를 합한 값. 3시간 이후는 정확도가 낮아 참고용</li>}
@@ -341,7 +393,7 @@ function Graph({ d, view, setView, fail }) {
 function Weather({ d, past = 24, next = 12, table = true }) {
   const now = d.now,
     w = d.weather;
-  const ahead = w.fc.filter((f) => f.time > now).slice(0, 12);
+  const next12 = w.fc.filter((f) => f.time > now).slice(0, 12);
   return (
     <>
       <Legend
@@ -349,18 +401,18 @@ function Weather({ d, past = 24, next = 12, table = true }) {
           ["line", color.radon, "기온 (관측)"],
           ...(w.fc.length ? [["dash", color.radon, "기온 (예보)"]] : []),
           ["box", "#0B78CB", "강수량 (관측)"],
-          ...(w.fc.length ? [["box", "#FFFFFF", "강수량 (예보)"]] : []),
+          ...(w.fc.length ? [["box", "#FFFFFF", "강수량 (예보)", "#0B78CB"]] : []),
         ]}
       />
       <WeatherChart t0={now - past * HOUR} t1={now + next * HOUR} now={now} obs={w.obs} fc={w.fc} />
       {table &&
-        (ahead.length ? (
+        (next12.length ? (
           <div className="scroll">
             <table className="grid center">
               <thead>
                 <tr>
                   <th>예보 시각</th>
-                  {ahead.map((f) => (
+                  {next12.map((f) => (
                     <th key={f.time}>{hm(f.time)}</th>
                   ))}
                 </tr>
@@ -376,7 +428,7 @@ function Weather({ d, past = 24, next = 12, table = true }) {
                 ].map(([k, v]) => (
                   <tr key={k}>
                     <th>{k}</th>
-                    {ahead.map((f) => (
+                    {next12.map((f) => (
                       <td key={f.time}>{v(f)}</td>
                     ))}
                   </tr>
@@ -390,7 +442,7 @@ function Weather({ d, past = 24, next = 12, table = true }) {
       <ul className="notes">
         <li>
           관측: 기상청 서울(108) {w.obs.length ? mdhm(w.obs.at(-1).time) : "자료 없음"}
-          {ahead.length > 0 && ` / 예보: 기상청 단기예보 ${mdhm(w.issued)} 발표, 서울 중구 격자 (60, 127)`}
+          {next12.length > 0 && ` / 예보: 기상청 단기예보 ${mdhm(w.issued)} 발표, 서울 중구 격자 (60, 127)`}
         </li>
       </ul>
     </>
@@ -463,23 +515,38 @@ function Control({ d, admin }) {
   const values = set || { target: c.target, minRun: c.minRun, minOff: c.minOff };
   const active = c.commands.find((x) => x.start <= now && now < x.end) || c.commands[0];
   const seg = d.fan.at(-1);
-  const act = (job) =>
+  const fanOld = late(d.servoTime, now);
+  const act = (at, job) =>
     admin.need(async () => {
       wait(true);
       try {
         await job();
         await admin.reload();
-        change(null);
-        say({ ok: true, text: "저장 완료 " + hm(Date.now()) });
+        if (at === "base") change(null);
+        say({ at, ok: true, text: "저장 완료 " + hm(Date.now()) });
       } catch (e) {
         if (e.status === 401) admin.expired();
-        say({ text: "저장 실패: " + e.message });
+        if (e.status === 409) admin.reload();
+        say({ at, text: "저장 실패: " + e.message });
       } finally {
         wait(false);
       }
     });
-  const put = (over) =>
-    act(() => call("/api/control", "PUT", { mode: c.mode, ...values, revision: c.revision, ...over }));
+  const base = { target: c.target, minRun: c.minRun, minOff: c.minOff };
+  const put = (at, over) =>
+    act(at, () => call("/api/control", "PUT", { mode: c.mode, ...base, revision: c.revision, ...over }));
+  const order = () => {
+    const text = `${state === "on" ? "운전" : "정지"} ${span(minutes * MIN)} (${hm(Date.now() + minutes * MIN)}까지)`;
+    const over = state === "off" && d.current.value > c.target;
+    if (over && !confirm(`${text}\n현재 라돈 ${fix(d.current.value)} Bq/㎥, 목표값 초과. 저장하시겠습니까?`)) return;
+    act("order", () => call("/api/control/commands", "POST", { state, minutes }));
+  };
+  const Note = ({ at }) =>
+    msg?.at === at ? (
+      <span className={"msg " + (msg.ok ? "ok" : "err")} role="status">
+        {msg.text}
+      </span>
+    ) : null;
   const field = (k, label, unit, props) => (
     <tr>
       <th>
@@ -498,7 +565,16 @@ function Control({ d, admin }) {
           <tr>
             <th>환풍기 상태</th>
             <td>
-              <State on={seg?.on} /> {seg && <span className="sub">{mdhm(seg.start)}부터</span>}
+              {fanOld ? (
+                <>
+                  <span className="st none">확인 불가</span>
+                  <span className="sub err">수신 지연, 최종 {mdhm(d.servoTime)}</span>
+                </>
+              ) : (
+                <>
+                  <State on={seg?.on} /> {seg && <span className="sub">{mdhm(seg.start)}부터</span>}
+                </>
+              )}
             </td>
           </tr>
           <tr>
@@ -520,12 +596,15 @@ function Control({ d, admin }) {
                   </button>
                 ))}
               </div>
-              {(mode !== c.mode || !c.revision) && (
-                <button className="pri" disabled={busy} onClick={() => put({ mode })}>
+              {mode !== c.mode && (
+                <button className="pri" disabled={busy} onClick={() => put("mode", { mode })}>
                   저장
                 </button>
               )}
-              <span className="sub">{c.revision ? "적용: " + (c.mode === "auto" ? "자동" : "수동") : "미저장"}</span>
+              <div className="sub">
+                적용 중: {c.mode === "auto" ? "자동" : "수동"}
+                {!c.revision && " (기본값)"} <Note at="mode" />
+              </div>
             </td>
           </tr>
         </tbody>
@@ -563,9 +642,10 @@ function Control({ d, admin }) {
                       </option>
                     ))}
                   </select>{" "}
-                  <button className="pri" disabled={busy} onClick={() => act(() => call("/api/control/commands", "POST", { state, minutes }))}>
+                  <button className="pri" disabled={busy} onClick={() => admin.need(order)}>
                     저장
-                  </button>
+                  </button>{" "}
+                  <Note at="order" />
                 </td>
               </tr>
               <tr>
@@ -574,7 +654,7 @@ function Control({ d, admin }) {
                   {active ? (
                     <>
                       {active.on ? "운전" : "정지"}, {mdhm(active.end)}까지{" "}
-                      <button disabled={busy} onClick={() => act(() => call("/api/control/commands/" + active.id, "DELETE"))}>
+                      <button disabled={busy} onClick={() => act("order", () => call("/api/control/commands/" + active.id, "DELETE"))}>
                         해제
                       </button>
                     </>
@@ -611,23 +691,24 @@ function Control({ d, admin }) {
                   {!plan.runs.length && (
                     <tr>
                       <td colSpan="2" className="empty">
-                        운전 없음
+                        {d.model.windows.length ? "운전 없음" : "출입 일정이 없어 24시간 정지"}
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
               <ul className="notes">
-                <li>
-                  운전 {span((plan.hours ?? 0) * HOUR)}, 기동 {plan.starts ?? 0}회, 출입 {d.model.windows.length}건
-                </li>
-                {!d.model.windows.length && <li>24시간 안에 사용 중인 출입 일정 없음</li>}
+                {plan.runs.length > 0 && (
+                  <li>
+                    운전 {span((plan.hours ?? 0) * HOUR)}, 기동 {plan.starts ?? 0}회, 출입 {d.model.windows.length}건
+                  </li>
+                )}
                 {!plan.feasible &&
                   d.model.windows
                     .filter((w) => w.peak > c.target + 0.5)
                     .map((w) => (
                       <li className="err" key={w.start}>
-                        {mdhm(w.start)} 출입: 계속 운전해도 목표값 초과 예상 (최고 {fix(w.peak)} Bq/㎥)
+                        {mdhm(w.start)} 출입: 목표값 초과 예상 (최고 {fix(w.peak)} Bq/㎥)
                       </li>
                     ))}
               </ul>
@@ -642,7 +723,7 @@ function Control({ d, admin }) {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          put({});
+          put("base", values);
         }}
       >
         <table className="form">
@@ -653,7 +734,7 @@ function Control({ d, admin }) {
           </tbody>
         </table>
         <div className="btns">
-          <button className="pri" disabled={busy || !set}>
+          <button className="pri" disabled={busy || (!set && c.revision > 0)}>
             저장
           </button>
           <button type="button" disabled={!set} onClick={() => change(null)}>
@@ -661,8 +742,8 @@ function Control({ d, admin }) {
           </button>
         </div>
       </form>
-      <p className={"msg " + (msg?.ok ? "ok" : "err")} role="status">
-        {msg?.text}
+      <p className="center">
+        <Note at="base" />
       </p>
       <ul className="notes">
         <li>최종 변경: {full(c.updatedAt)}</li>
@@ -717,6 +798,7 @@ function Entries({ d, admin }) {
     };
     if (!body.name || !body.days.length || body.start === body.end)
       return say({ text: "작업자, 요일, 서로 다른 시작·종료 시각 입력 필요" });
+    if (body.end < body.start && !confirm(`종료 시각이 시작 시각보다 빠름.\n${body.start} ~ 다음 날 ${body.end} 일정으로 저장하시겠습니까?`)) return;
     act(edit.id ? "PUT" : "POST", edit.id ? edit : null, body);
   }
   const open = (row) =>
@@ -796,7 +878,8 @@ function Entries({ d, admin }) {
                 <td>{i + 1}</td>
                 <td>{s.name ?? "비공개"}</td>
                 <td className="nowrap">
-                  {s.start} ~ {s.end}
+                  {s.start} ~ {s.end < s.start && "다음 날 "}
+                  {s.end}
                 </td>
                 <td className="nowrap">{s.days.length === 7 ? "매일" : s.days.map((x) => week[x]).join(" ")}</td>
                 <td>
@@ -1087,9 +1170,9 @@ function DataTable({ d }) {
 /* ---- 시스템 ---- */
 function Devices({ d }) {
   const info = {
-    radon: ["라돈 측정 장치", "배수펌프실"],
-    servo: ["환풍기 감지 장치 (광센서 2개, 서보)", "배수펌프실 조작반"],
-    radon2: ["라돈 측정 장치 (대조)", "역사 공용구역"],
+    radon: ["라돈 측정 1호기", "배수펌프실"],
+    servo: ["환풍기 감시 장치", "배수펌프실 조작반"],
+    radon2: ["라돈 측정 2호기", "역사 공용구역"],
   };
   return (
     <Section title="장치 현황">
@@ -1097,7 +1180,7 @@ function Devices({ d }) {
         <table className="grid center">
           <thead>
             <tr>
-              {["장치", "구분", "설치 위치", "상태", "최종 수신", "누적 자료", "펌웨어", "전원 V", "기판 온도 ℃"].map((h) => (
+              {["장치", "설치 위치", "상태", "최종 수신", "누적 자료", "펌웨어", "전원 V", "기판 온도 ℃"].map((h) => (
                 <th key={h}>{h}</th>
               ))}
             </tr>
@@ -1107,8 +1190,9 @@ function Devices({ d }) {
               .filter((b) => info[b.board])
               .map((b) => (
                 <tr key={b.board}>
-                  <td>{b.board}</td>
-                  <td>{info[b.board][0]}</td>
+                  <td>
+                    {info[b.board][0]} ({b.board})
+                  </td>
                   <td>{info[b.board][1]}</td>
                   <td>{late(b.received, d.now) ? <span className="st bad">미수신</span> : <span className="st good">수신</span>}</td>
                   <td className="nowrap">{full(b.received)}</td>
@@ -1121,9 +1205,6 @@ function Devices({ d }) {
           </tbody>
         </table>
       </div>
-      <ul className="notes">
-        <li>서보 지시 조회: GET /api/command, 결과 보고: POST /api/command/ack</li>
-      </ul>
     </Section>
   );
 }
@@ -1239,6 +1320,9 @@ function App() {
   const delay = d && (d.stale || Date.now() - d.fetched > 4 * MIN);
   return (
     <>
+      <a className="skip" href="#content" onClick={(e) => { e.preventDefault(); document.querySelector("main").focus(); }}>
+        본문 바로가기
+      </a>
       <header>
         <a className="brand" href="#main">
           <img src={logo} alt="서울교통공사" width="126" height="30" />
@@ -1294,7 +1378,7 @@ function App() {
             </div>
           ))}
         </nav>
-        <main>
+        <main tabIndex="-1">
           <div className="crumb">
             홈 &gt; {page.group} &gt; <b>{page.name}</b>
           </div>

@@ -66,14 +66,15 @@ export function predict({ now, radon, fan, weather, control }) {
     .filter((r) => r.on)
     .map((r) => {
       const cmd = commands.find((c) => c.on && c.start < r.end && c.end > r.start);
-      const win = wins.find((w) => w.end > r.start && w.start < r.end + 12 * HOUR);
+      const i = wins.findIndex((w) => w.end > r.start && w.start < r.end + 12 * HOUR);
+      const reached = !(auto.entryPeaks?.[i] > settings.target + 0.5);
       return {
         start: r.start,
         end: r.end,
         reason: cmd
           ? "수동 지시"
-          : win
-            ? `출입(${clock(win.start)}~${clock(win.end)}) 중 목표값 이하 유지`
+          : i >= 0
+            ? `출입(${clock(wins[i].start)}~${clock(wins[i].end)}) ${reached ? "중 목표값 이하 유지" : "전 환기"}`
             : "최소 운전 시간",
       };
     });
