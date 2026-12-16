@@ -2,7 +2,12 @@
 import { forecast, plan, setModel } from "./forecast.mjs";
 import params from "./model.json";
 setModel(params);
-export const version = params.version;
+export const info = {
+  version: String(params.version).split(" (")[0],
+  fan: [params.kfan, params.kfan_lo, params.kfan_hi],
+  network: !!params.net,
+  test: params.test ?? null,
+};
 const MIN = 60000,
   HOUR = 60 * MIN,
   DAY = 24 * HOUR,

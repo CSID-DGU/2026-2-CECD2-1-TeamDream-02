@@ -14,7 +14,7 @@ import {
 } from "./backend.mjs";
 import bootTimes from "./common_times.json";
 import { observed, forecasted } from "./weather.mjs";
-import { predict, RELIABLE_HOURS, version } from "./predict.mjs";
+import { predict, RELIABLE_HOURS, info } from "./predict.mjs";
 
 const MIN = 60000,
   HOUR = 60 * MIN,
@@ -209,7 +209,8 @@ async function latest(env, ctx) {
               .catch((e) => console.error(e.message)),
           );
       })
-      .catch((e) => {
+      .catch(async (e) => {
+        await readWeather(Date.now()).catch(() => {});
         tried = Date.now();
         failure = e.message.startsWith("upstream ") ? e.message : e.name;
         console.error("read", failure);
@@ -480,7 +481,7 @@ export default {
           ? { link: true, polled, ack: await lastAck(env.DB) }
           : { link: false },
         reliableHours: RELIABLE_HOURS,
-        modelVersion: version,
+        modelInfo: info,
         model,
       });
     } catch (e) {

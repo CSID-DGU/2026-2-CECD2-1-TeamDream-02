@@ -1209,13 +1209,16 @@ function Devices({ d }) {
   );
 }
 function Model({ d }) {
+  const info = d.modelInfo,
+    t = info.test;
+  const r2 = (v) => (v == null ? "-" : v < 0 ? "0 미만" : v.toFixed(2));
   const rows = [
-    ["방식", "물질수지식 기반 예측. 4시간 평균 측정값에서 시간별 농도를 복원한 뒤 라돈 유입량과 환풍기 환기량으로 이후 농도를 계산"],
+    ["방식", "물질수지식 기반 예측. 4시간 평균 측정값에서 시간별 농도를 복원한 뒤 라돈 유입량과 환풍기 환기량으로 이후 농도를 계산" + (info.network ? ". 유입량은 외기 조건과 시각을 입력으로 하는 소형 신경망으로 보정" : "")],
     ["입력", "배수펌프실 라돈, 환풍기 운전 기록, 기상청 관측과 예보"],
-    ["환풍기 환기량", "시간당 약 0.35회 추가 환기 (추정 범위 0.2~0.5)"],
-    ["운전 계획", "출입 시각에 측정값과 실내 농도가 목표값 이하가 되는 운전 구간 중 운전 시간이 가장 짧은 구간"],
+    ["환풍기 환기량", `시간당 약 ${fix(info.fan[0], 2)}회 추가 환기 (추정 범위 ${info.fan[1]}~${info.fan[2]})`],
+    ["운전 계획", "출입 중 측정값과 실내 농도의 예측이 목표값 이하가 되도록 하면서 운전 시간이 짧은 구간을 탐색"],
     ["예측 길이", `24시간. ${d.reliableHours}시간 이후는 참고용`],
-    ["모델 버전", d.modelVersion],
+    ["모델 버전", info.version],
   ];
   return (
     <>
@@ -1232,42 +1235,46 @@ function Model({ d }) {
         </table>
       </Section>
       <Section title="예측 정확도">
-        <div className="scroll">
-          <table className="grid center">
-            <thead>
-              <tr>
-                <th>구분 (결정계수 R²)</th>
-                <th>1시간 뒤</th>
-                <th>2시간 뒤</th>
-                <th>3시간 뒤</th>
-                <th>4시간 이후</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <th>예측 모델</th>
-                {ACCURACY.map((v, i) => (
-                  <td key={i}>{v}</td>
-                ))}
-              </tr>
-              <tr>
-                <th>현재 값 유지 (비교 기준)</th>
-                <td>0.66</td>
-                <td>0.13</td>
-                <td>0 미만</td>
-                <td>0 미만</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <ul className="notes">
-          <li>평가 기간: 2026-12-06 ~ 2026-12-16, 모델 조정에 쓰지 않은 자료</li>
-        </ul>
+        {t ? (
+          <>
+            <div className="scroll">
+              <table className="grid center">
+                <thead>
+                  <tr>
+                    <th>구분</th>
+                    {[1, 2, 3, 4].map((h) => (
+                      <th key={h}>{h}시간 뒤</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {[
+                    ["예측 모델, 결정계수 R²", (h) => r2(t.r2?.[h])],
+                    ["현재 값 유지 (비교 기준), 결정계수 R²", (h) => r2(t.r2_same_as_now?.[h])],
+                    ["예측 모델, 평균 오차 Bq/㎥", (h) => fix(t.mae?.[h], 1)],
+                  ].map(([k, v]) => (
+                    <tr key={k}>
+                      <th>{k}</th>
+                      {[1, 2, 3, 4].map((h) => (
+                        <td key={h}>{v(h)}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <ul className="notes">
+              <li>평가 기간: {t.period}, 모델 조정에 쓰지 않은 자료</li>
+              <li>결정계수 R²: 1에 가까울수록 정확, 0은 평균값으로 예측한 수준</li>
+            </ul>
+          </>
+        ) : (
+          <p className="empty">평가 자료 없음</p>
+        )}
       </Section>
     </>
   );
 }
-const ACCURACY = ["0.85", "0.49", "0.21", "약 0"];
 
 /* ---- 전체 화면 ---- */
 function App() {
