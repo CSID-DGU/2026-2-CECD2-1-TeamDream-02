@@ -8,6 +8,34 @@
       "when": 1797310577144,
       "tag": "0000_reflective_goblin_queen",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1797423081484,
+      "tag": "0001_control",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797423531872,
+      "tag": "0002_board",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797423648531,
+      "tag": "0003_session",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797424226889,
+      "tag": "0004_margin",
+      "breakpoints": true
     }
   ]
 }

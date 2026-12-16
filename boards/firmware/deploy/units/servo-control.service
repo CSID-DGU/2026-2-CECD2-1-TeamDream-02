@@ -1,0 +1,27 @@
+[Unit]
+Description=CSE servo board: fan planner command link
+# Not installed by setup-board.sh or by the Yocto image. Without the configuration file it does not start.
+ConditionPathExists=/etc/cse/control.conf
+After=servo-logger.service
+
+[Service]
+Type=simple
+User=dreamteam
+ExecStart=/home/dreamteam/cse/current/servo control
+# shared with the logger: its records (lamp state), its socket, and control.json
+StateDirectory=cse-servo
+Restart=always
+RestartSec=30
+TimeoutStopSec=15
+
+# Sandbox as for the logger: only the state dir is writable.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+SyslogIdentifier=cse-servo-control
+
+[Install]
+WantedBy=multi-user.target

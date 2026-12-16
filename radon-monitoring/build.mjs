@@ -1,27 +1,29 @@
 import fs from "node:fs";
 import { build } from "esbuild";
-const result = await build({
+const client = await build({
   entryPoints: ["src/main.jsx"],
   bundle: true,
   minify: true,
   write: false,
+  loader: { ".svg": "dataurl" },
   define: { "process.env.NODE_ENV": '"production"' },
 });
 const html = fs
   .readFileSync("src/index.html", "utf8")
   .replace("/*css*/", () => fs.readFileSync("src/styles.css", "utf8"))
-  .replace("/*js*/", () => result.outputFiles[0].text);
+  .replace("/*js*/", () =>
+    client.outputFiles[0].text.replace(/<\/script/g, "<\\/script"),
+  );
 fs.mkdirSync("dist/server", { recursive: true });
 fs.writeFileSync("dist/index.html", html);
-fs.writeFileSync(
-  "dist/server/index.js",
-  "const html=" +
-    JSON.stringify(html) +
-    ";\n" +
-    "const model=" +
-    fs.readFileSync("hgb.json", "utf8") +
-    ";\n" +
-    fs.readFileSync("backend.mjs", "utf8") +
-    "\n" +
-    fs.readFileSync("worker.mjs", "utf8"),
-);
+fs.cpSync("public", "dist/public", { recursive: true });
+// Worker: 화면(html), 모델(forecast.mjs, model.json)을 한 파일로 묶는다.
+await build({
+  entryPoints: ["worker.mjs"],
+  bundle: true,
+  format: "esm",
+  target: "es2022",
+  charset: "utf8",
+  outfile: "dist/server/index.js",
+  loader: { ".html": "text" },
+});

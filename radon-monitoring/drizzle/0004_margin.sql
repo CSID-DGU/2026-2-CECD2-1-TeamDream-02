@@ -1,0 +1,1 @@
+ALTER TABLE `control_settings` ADD `margin` real DEFAULT 20 NOT NULL;

@@ -1,0 +1,20 @@
+# Command link from the fan planner to the servo board (`servo control`, src/control.rs).
+# Copy to /etc/cse/control.conf to switch the link on. Without that file it exits and nothing is asked or pressed.
+
+# GET url = the wanted fan state, POST url/ack = the result. HTTPS only.
+url=https://dashboard.example/api/command
+# the dashboard's BOARD_TOKEN, one line, readable by the service user only
+#token_file=/etc/cse/control.token
+
+# Dry run: compares and reports, never presses. Only `false` makes it press, and that needs the operator's permission
+# for the fan and a tested press position (servo.conf) first.
+dry_run=true
+
+# No defaults: fill these in from what is mounted on the panel. Servo 1 or 2 on the 운전 (run) button, the other one
+# on the 정지 (stop) button, and the light cell (1 or 2) on the 운전 (run) lamp.
+run_servo=
+stop_servo=
+run_lamp=
+
+# Presses in any 24 hours. Independent of it, two presses are always at least 10 minutes apart.
+max_presses_per_day=
