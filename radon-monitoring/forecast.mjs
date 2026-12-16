@@ -36,15 +36,16 @@ function bandSolve(Q, n, bw, idx, rhs) {                     // Cholesky of Q[id
 }
 function recover(R, now) {
   const k = kernel(), HIST = 2160, n = Math.floor((HIST + k.length) / BIN) + 1, bw = 31, W = bw + 1;
-  const rho = 0.35 / 277, Q = new Float64Array(n * W), b = new Float64Array(n), row = new Float64Array(n);
+  const rho = 0.35 / 277, Q = new Float64Array(n * W), b = new Float64Array(n);
   const ys = []; let sum = 0;
   for (let a = 0; a < HIST; a += 4) { const t = now - a * MIN, i = lastAt(R, t); if (i < 0 || t - R[i].t > 20 * MIN || t <= R[0].t + 10 * MIN) continue; ys.push([a, R[i].v]); sum += R[i].v; }
   if (ys.length < 15) return null;
   const m = Math.max(5, sum / ys.length);
+  const pat = [];                                            // weights per bin depend only on the minute within the bin
+  for (let o = 0; o < BIN; o += 2) { const p = new Float64Array(W); for (let j = 0; j < k.length; j++) p[Math.floor((o + j) / BIN)] += k[j]; pat.push(p); }
   for (const [a, y] of ys) {
-    const lo = Math.floor(a / BIN), hi = Math.floor((a + k.length - 1) / BIN); row.fill(0, lo, hi + 1);
-    for (let j = 0; j < k.length; j++) row[((a + j) / BIN) | 0] += k[j];
-    for (let i = lo; i <= hi; i++) { b[i] += row[i] * y; for (let j = lo; j <= i; j++) Q[i * W + (i - j)] += row[i] * row[j]; }
+    const lo = Math.floor(a / BIN), p = pat[(a % BIN) / 2];
+    for (let i = 0; i < W && lo + i < n; i++) { const v = p[i], z = (lo + i) * W; if (!v) continue; b[lo + i] += v * y; for (let j = 0; j <= i; j++) Q[z + i - j] += v * p[j]; }
   }
   for (let i = 0; i < n; i++) { Q[i * W] += rho * rho; b[i] += rho * rho * m; }
   const free = new Uint8Array(n).fill(1), x = new Float64Array(n); let best = n + 1, tries = 3;
@@ -71,7 +72,7 @@ function recover(R, now) {
 function mlp(net, x) {
   let out = 0;
   for (const p of net.members) {
-    let h = x.map((v, i) => (v - net.mean[i]) / net.sd[i]);
+    let h = x.map((v, i) => Math.max(-net.clip, Math.min(net.clip, (v - net.mean[i]) / net.sd[i])));
     for (let l = 0; l < p.W.length; l++) {
       const W = p.W[l], b = p.b[l], o = new Array(b.length);
       for (let j = 0; j < b.length; j++) { let s = b[j]; for (let i = 0; i < h.length; i++) s += W[j][i] * h[i]; o[j] = l < p.W.length - 1 ? Math.tanh(s) : s; }
@@ -109,7 +110,7 @@ function setup({ now, radon, fan, weather, hours }) {
     const eq = M.c_in + S / (l0 + kf * (fanBack.reduce((a, b) => a + b, 0) / 36)); let C0 = M.filter_rest * eq; for (let j = 0; j < nH; j++) C0 += M.filter[j] * c[j];
     return { kf, l0, S, C0: Math.max(0, C0) };
   };
-  return { now, N, F, known, kw, net, phys, mid: phys(M.kfan, M.lambda0), lowK: phys(M.kfan_lo, M.lambda0), highK: phys(M.kfan_hi, M.lambda0), fanNow: stepAt(F, now, 1) };
+  return { now, N, F, known, kw, net, phys, mid: phys(M.kfan, M.lambda0), range: [[M.kfan_lo, M.lambda0], [M.kfan_hi, M.lambda0], [M.kfan, M.lambda0_lo], [M.kfan_hi, M.lambda0_lo]].map(z => phys(...z)), fanNow: stepAt(F, now, 1) };
 }
 // exact step of the mass balance for a fan vector (one value per 10 min); returns air level and sensor value
 function run(u, p, f) {
@@ -120,10 +121,10 @@ function run(u, p, f) {
   return { C, V };
 }
 function errAt(h) { const e = M.err, n = e.h.length; let i = 0; while (i < n - 1 && e.h[i + 1] < h) i++; if (h >= e.h[n - 1]) return [e.lo[n - 1], e.hi[n - 1]]; const w = (h - e.h[i]) / (e.h[i + 1] - e.h[i]); return [e.lo[i] + w * (e.lo[i + 1] - e.lo[i]), e.hi[i] + w * (e.hi[i + 1] - e.hi[i])]; }
-function lines(u, f) {                                       // forecast error of past forecasts, widened by the fan-strength range
-  const a = run(u, u.mid, f), b = run(u, u.lowK, f), c = run(u, u.highK, f), out = [];
+function lines(u, f) {                                       // error of past forecasts, widened by the range of fan strength and natural air exchange
+  const a = run(u, u.mid, f), alt = u.range.map(p => run(u, p, f).V), out = [], r = q => Math.round(q * 10) / 10;
   for (let s = 0; s <= u.N; s++) {
-    const [lo, hi] = errAt(s * BIN / 60), v = a.V[s], up = Math.max(0, b.V[s] - v, c.V[s] - v), dn = Math.max(0, v - b.V[s], v - c.V[s]), r = q => Math.round(q * 10) / 10;
+    const [lo, hi] = errAt(s * BIN / 60), v = a.V[s], d = alt.map(V => V[s] - v), up = Math.max(0, ...d), dn = Math.max(0, ...d.map(x => -x));
     out.push({ time: u.now + s * BIN * MIN, value: r(v), lo: r(Math.max(0, v - Math.hypot(lo, dn))), hi: r(v + Math.hypot(hi, up)), level: r(a.C[s]) });
   }
   return out;
@@ -148,8 +149,10 @@ export function plan(a) {
   const peak = (f, e) => { const r = run(u, u.mid, f); let m = 0; for (let i = e[0]; i <= e[1]; i++) m = Math.max(m, basis === 'air' ? 0 : r.V[i], basis === 'sensor' ? 0 : r.C[i]); return m; };
   const tidy = f => {                                        // enforce minimum off, then minimum run; manual settings always win
     force(f);
+    for (let pass = 0; pass < 3; pass++) {
     for (let i = 0; i < N;) { let j = i; while (j < N && f[j] === f[i]) j++; if (!f[i] && i > 0 && j < N && j - i < mo) { let free = true; for (let q = i; q < j; q++) if (fix[q] >= 0) free = false; if (free) f.fill(1, i, j); } i = j; }
     for (let i = 0; i < N;) { let j = i; while (j < N && f[j] === f[i]) j++; if (f[i] && (i > 0 || !u.fanNow) && j - i < mr) { for (let q = i - 1; q >= 0 && j - q <= mr && fix[q] < 0; q--) { f[q] = 1; i = q; } for (let q = j; q < N && q - i < mr && fix[q] < 0; q++) { f[q] = 1; j = q + 1; } } i = j; }
+    }
     return f;
   };
   const on = f => { let s = 0; for (const v of f) s += v; return s; }, starts = f => { let s = 0, p = u.fanNow; for (const v of f) { if (v && !p) s++; p = v; } return s; };
